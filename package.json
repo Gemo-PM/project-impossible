@@ -12,7 +12,7 @@
     "preview": "vite preview",
     "test": "node --test tests/*.test.mjs",
     "desktop": "vite build && electron .",
-    "dist:win": "vite build && electron-builder --win nsis zip"
+    "dist:win": "vite build && electron-builder --win nsis zip --publish never"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.120.0"
