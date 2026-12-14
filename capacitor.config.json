@@ -1,0 +1,6 @@
+{
+  "appId": "ph.projectimpossible.app",
+  "appName": "Project Impossible",
+  "webDir": "dist",
+  "android": { "allowMixedContent": false }
+}

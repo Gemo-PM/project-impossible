@@ -1,0 +1,53 @@
+{
+  "name": "project-impossible",
+  "productName": "Project Impossible",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Personal finance and debt payoff tracker",
+  "type": "module",
+  "main": "desktop/main.cjs",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "node --test tests/*.test.mjs",
+    "desktop": "vite build && electron .",
+    "dist:win": "vite build && electron-builder --win nsis zip"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.120.0"
+  },
+  "devDependencies": {
+    "@capacitor/android": "^7.6.11",
+    "@capacitor/cli": "^7.6.11",
+    "@capacitor/core": "^7.6.11",
+    "electron": "^33.4.11",
+    "electron-builder": "^25.1.8",
+    "vite": "^8.4.0"
+  },
+  "build": {
+    "appId": "ph.projectimpossible.desktop",
+    "productName": "Project Impossible",
+    "files": [
+      "dist/**",
+      "desktop/**",
+      "package.json"
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "win": {
+      "target": [
+        "nsis",
+        "zip"
+      ],
+      "icon": "public/icon-512.png",
+      "artifactName": "Project-Impossible-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "Project-Impossible-Setup-${version}.${ext}"
+    }
+  }
+}

@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="application-version" content="1.0.0">
+  <meta name="theme-color" content="#00a862">
+  <meta name="description" content="Project Impossible: debt payoff planner, payday budget and spending tracker.">
+  <title>Project Impossible</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="./icon-192.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600&display=swap" rel="stylesheet">
+</head>
+<body>
+  <div id="app"><div class="loading" role="status"><span class="spinner"></span>Starting Project Impossible…</div></div>
+  <dialog id="modal" aria-label="Form"></dialog>
+  <div id="toasts" aria-live="polite"></div>
+  <script>
+    // Label table cells for the stacked phone layout.
+    new MutationObserver(() => {
+      for (const c of document.querySelectorAll('.stack td:not([data-l])')) {
+        let i = 0, p = c; while ((p = p.previousElementSibling)) i += p.colSpan;
+        c.dataset.l = c.closest('table').rows[0].cells[i]?.textContent || '';
+      }
+    }).observe(document, { childList: true, subtree: true });
+  </script>
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
