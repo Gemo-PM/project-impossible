@@ -5,6 +5,8 @@ import * as V from './views.js';
 import * as F from './forms.js';
 import * as P from './plan.js';
 import { APP_VERSION } from './config.js';
+import * as U from './updater.js';
+import { NOTES } from './release-notes.js';
 
 {
   const ROUTES = {
@@ -20,7 +22,7 @@ import { APP_VERSION } from './config.js';
   const MORE = ['tracker', 'spending', 'bills', 'payslips', 'settings'];
   const root = document.getElementById('app');
   let session = null, st = null, authMode = 'signin', authMsg = null, filters = {}, loading = false;
-  let chartObserver = null;
+  let chartObserver = null, updateInfo = null;
 
   const route = () => (ROUTES[location.hash.slice(1)] ? location.hash.slice(1) : 'dashboard');
 
@@ -42,8 +44,39 @@ import { APP_VERSION } from './config.js';
     renderShell();
     document.getElementById('view').innerHTML = '<div class="loading" role="status"><span class="spinner"></span>Loading your numbers…</div>';
     await reload(true);
+    const fresh = U.whatsNew(NOTES);
+    if (fresh) showNotes(APP_VERSION, fresh);
+    checkUpdates();
     setInterval(() => reload(), 5 * 60 * 1000);
+    setInterval(checkUpdates, 6 * 3600 * 1000);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) reload(); });
+  }
+
+  // ---------- Updates ----------
+  async function checkUpdates() {
+    try { updateInfo = await U.checkForUpdate(); if (updateInfo) render(); } catch { /* offline: try again later */ }
+  }
+  function showNotes(version, lines) {
+    openModal(`What's new in ${version}`, `<ul class="notes">${lines.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>`, null);
+  }
+  async function runUpdate() {
+    if (!updateInfo) return;
+    const u = updateInfo;
+    openModal(`Update to ${u.version}`, `
+      ${u.notes.length ? `<ul class="notes">${u.notes.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>` : ''}
+      <div class="dl" id="dl" hidden><div class="bar"><span id="dl-bar" style="width:0"></span></div><p class="muted" id="dl-txt">Downloading…</p></div>
+      <p class="hint">${U.platform() === 'android' ? 'When the download finishes, Android asks to install. Tap <b>Install</b>. Your data stays: it is saved online.'
+        : 'The app closes, installs the update and opens again. Your data stays: it is saved online.'}</p>`, async (fd, form) => {
+      form.querySelector('#dl').hidden = false;
+      const mb = u.size ? ` of ${(u.size / 1048576).toFixed(0)} MB` : '';
+      await U.installUpdate(u, (p) => {
+        const bar = document.getElementById('dl-bar'), txt = document.getElementById('dl-txt');
+        if (!bar) return;
+        bar.style.width = `${Math.max(0, p)}%`;
+        txt.textContent = p >= 100 ? 'Installing…' : p >= 0 ? `Downloading… ${p}%${mb}` : 'Downloading…';
+      });
+      return false;
+    }, { submitLabel: 'Update now' });
   }
 
   async function reload(first = false) {
@@ -53,6 +86,7 @@ import { APP_VERSION } from './config.js';
       const data = await loadAll();
       if (!data.settings) { await sb.from('settings').insert({}); data.settings = (await sb.from('settings').select('*').maybeSingle()).data; }
       st = V.derive(data);
+      st.update = updateInfo;
       F.setFormContext({ st, reload, userId: session.user.id });
       render();
       syncNotices(first).catch(() => {});
@@ -170,10 +204,12 @@ import { APP_VERSION } from './config.js';
         : `Payday ${day(st.period.start)} · take-home ${money(sal.takeHome)}`, !paid)}
       ${o('add-income', 'g-sky', 'gift', 'Other income or family help', 'Sideline, 13th month, bonus, gift, refund')}
       <p class="grp">Money out</p>
+      ${o('quick-cash', 'g-amber', 'cash', 'Small cash spend', 'Jeep, tubig, candy · two taps')}
       ${o('add-tx', 'g-rose', 'minus', 'Expense', 'Food, fare, load, anything')}
       ${o('pay-picker', 'g-violet', 'check', 'Pay a debt or bill', 'Atome, Meralco, PLDT…')}
       <p class="grp">Accounts</p>
       ${o('wallets', 'g-amber', 'bank', 'Banks and e-wallets', 'Add BPI, GCash, Maya · move money between them')}
+      ${o('count-cash', 'g-mint', 'cash', 'Count my cash', 'Make the Cash balance match your wallet')}
       ${o('add-payslip', 'g-violet', 'payslip', 'Payslip', 'Log the numbers from a payslip')}`;
   }
 
@@ -183,6 +219,7 @@ import { APP_VERSION } from './config.js';
     if (!document.getElementById('view')) renderShell();
     const view = document.getElementById('view');
     const keepScroll = view.dataset.route === r ? window.scrollY : 0;
+    st.update = updateInfo;
     view.innerHTML = ROUTES[r].view(st);
     view.dataset.route = r;
     document.getElementById('top-title').textContent = { dashboard: 'Dashboard', plan: 'Payday plan' }[r] || ROUTES[r].label;
@@ -222,6 +259,11 @@ import { APP_VERSION } from './config.js';
     'retry': () => reload(),
     'add-tx': () => F.txForm(),
     'add-income': () => F.txForm(null, 'income'),
+    'quick-cash': () => F.quickCash(),
+    'count-cash': () => F.countCash(),
+    'install-update': () => runUpdate(),
+    'check-update': async () => { toast('Checking…'); updateInfo = await U.checkForUpdate({ manual: true }); render(); toast(updateInfo ? `Version ${updateInfo.version} is out` : 'You have the latest version'); },
+    'whats-new': () => showNotes(APP_VERSION, NOTES[APP_VERSION] || []),
     'open-add': () => { const a = document.getElementById('add'); a.innerHTML = addSheet(); a.hidden = false; document.getElementById('scrim').hidden = false; },
     'pay-picker': () => F.payPicker(),
     'wallets': () => F.walletsModal(),

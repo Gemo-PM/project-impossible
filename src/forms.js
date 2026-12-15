@@ -660,3 +660,88 @@ export function payeeForm(id) {
   async (fd) => { await upd('payees', id, { name: s(fd, 'name'), kind: fd.get('kind') }); await ctx.reload(); toast('Saved'); },
   used ? {} : { danger: { label: 'Delete', run: () => confirmDelete('payees', id, p.name) } });
 }
+
+// ---------- Small cash spending ----------
+const cashWallet = () => ctx.st.data.wallets.find((w) => !w.archived && w.kind === 'cash');
+const QUICK_AMTS = [1, 5, 10, 13, 15, 20, 50, 100];
+const DEFAULT_NOTES = ['Jeep', 'Tubig', 'Candy', 'Snacks', 'Kape', 'Load', 'Tricycle', 'Pandesal'];
+
+// Two-tap entry for small cash: tap coins to add them up, tap what it was for, save.
+export function quickCash() {
+  const st = ctx.st;
+  const cash = cashWallet();
+  const learned = P.commonNotes(st.data.txs);
+  const notes = [...learned.map((x) => x.note), ...DEFAULT_NOTES.filter((d) => !learned.some((x) => x.note.toLowerCase() === d.toLowerCase()))].slice(0, 10);
+  const small = P.smallSpend(st.data.txs, st.today);
+  const body = `
+    <div class="cash-amt"><span>₱</span>${num('amount', '', 'required class="big-input" placeholder="0" aria-label="Amount"')}</div>
+    <div class="coin-row" role="group" aria-label="Tap to add">${QUICK_AMTS.map((a) => `<button type="button" class="coin" data-add="${a}">+${a}</button>`).join('')}
+      <button type="button" class="coin clear" data-clear aria-label="Clear amount">C</button></div>
+    <p class="lbl-sm">What was it for?</p>
+    <div class="note-row">${notes.map((x) => `<button type="button" class="chip-btn" data-note="${esc(x)}">${esc(x)}</button>`).join('')}</div>
+    ${field('Note', text('note', '', 'placeholder="Jeep, tubig, candy…" autocomplete="off"'))}
+    ${chips('category', CATS, 'food')}
+    <div class="two">${field('Paid from', select('wallet_id', walletOpts(), cash?.id || defaultWallet()))}${field('Date', dateInput('occurred_on', today()))}</div>
+    ${cash ? '' : '<p class="hint">Tip: use <b>Count my cash</b> once to add a Cash wallet, so the app knows how much cash you have.</p>'}
+    <p class="muted small-sum">Today: ${small.today.count} small item${small.today.count === 1 ? '' : 's'} · ${money(small.today.total)}</p>`;
+  const form = openModal('Quick cash', body, async (fd) => {
+    const amount = n(fd, 'amount');
+    if (!(amount > 0)) throw new Error('Enter how much, even ₱1.');
+    const note = s(fd, 'note');
+    await ins('transactions', { kind: 'expense', amount, category: fd.get('category') || 'other', note, wallet_id: s(fd, 'wallet_id'), occurred_on: fd.get('occurred_on') || today() });
+    await ctx.reload();
+    toast(`${money(amount)}${note ? ` ${note}` : ''} logged`, { label: 'Add another', run: () => quickCash() });
+  }, { submitLabel: 'Save' });
+  const amt = form.querySelector('[name=amount]'), noteIn = form.querySelector('[name=note]');
+  const setCat = (c) => { const r = c && form.querySelector(`input[name=category][value="${c}"]`); if (r) r.checked = true; };
+  form.querySelectorAll('[data-add]').forEach((b) => (b.onclick = () => {
+    amt.value = String(Math.round(((Number(amt.value) || 0) + Number(b.dataset.add)) * 100) / 100);
+  }));
+  form.querySelector('[data-clear]').onclick = () => { amt.value = ''; amt.focus(); };
+  form.querySelectorAll('[data-note]').forEach((b) => (b.onclick = () => {
+    noteIn.value = b.dataset.note;
+    form.querySelectorAll('[data-note]').forEach((x) => x.classList.toggle('on', x === b));
+    const known = learned.find((x) => x.note === b.dataset.note);
+    setCat(known?.category || P.guessCat(b.dataset.note));
+    if (!amt.value && known) amt.value = String(known.amount);
+  }));
+  noteIn.addEventListener('input', () => setCat(P.guessCat(noteIn.value)));
+}
+
+// Count the cash in your wallet; the difference becomes one entry so the Cash balance matches.
+export function countCash() {
+  const cashes = ctx.st.data.wallets.filter((w) => !w.archived && w.kind === 'cash');
+  const first = cashes[0];
+  const body = `
+    ${cashes.length > 1 ? field('Which cash', select('wallet_id', cashes.map((w) => [w.id, w.name]), first.id)) : ''}
+    ${field('Cash you have now', num('counted', '', 'required class="big-input" placeholder="0"'), 'Count the bills and coins in your wallet or pocket.')}
+    <p class="suggest" id="gap-line"></p>`;
+  const form = openModal('Count my cash', body, async (fd) => {
+    const counted = n(fd, 'counted');
+    if (counted == null || counted < 0) throw new Error('Enter the cash you have now, even ₱0.');
+    if (!first) {
+      await ins('wallets', { name: 'Cash', kind: 'cash', balance: counted });
+      await ctx.reload(); toast(`Cash wallet added with ${money(counted)}`); return;
+    }
+    const w = cashes.find((x) => x.id === (fd.get('wallet_id') || first.id));
+    const gap = P.cashGap(w.balance, counted);
+    if (!gap) { toast('Your cash matches. Nice!'); return; }
+    await ins('transactions', gap.kind === 'expense'
+      ? { kind: 'expense', amount: gap.amount, category: 'other', note: 'Small spending not logged (cash count)', wallet_id: w.id, occurred_on: today() }
+      : { kind: 'income', amount: gap.amount, category: 'income', note: 'Extra cash found (cash count)', wallet_id: w.id, occurred_on: today() });
+    await ctx.reload();
+    toast(`${w.name} is now ${money(counted)}`);
+  }, { submitLabel: first ? 'Fix balance' : 'Add Cash wallet' });
+  const line = form.querySelector('#gap-line');
+  const sync = () => {
+    const c = n(new FormData(form), 'counted');
+    if (!first) { line.innerHTML = 'You have no Cash wallet yet. Saving adds one with this amount.'; return; }
+    const w = cashes.find((x) => x.id === (form.querySelector('[name=wallet_id]')?.value || first.id));
+    if (c == null) { line.innerHTML = `The app thinks you have <b>${money(w.balance)}</b>.`; return; }
+    const gap = P.cashGap(w.balance, c);
+    line.innerHTML = !gap ? `Matches the app: <b>${money(w.balance)}</b>.`
+      : gap.kind === 'expense' ? `<b>${money(gap.amount)}</b> less than the app thinks (${money(w.balance)}). It will be saved as small spending you didn't log.`
+        : `<b>${money(gap.amount)}</b> more than the app thinks (${money(w.balance)}). It will be saved as extra cash.`;
+  };
+  form.addEventListener('input', sync); form.addEventListener('change', sync); sync();
+}

@@ -500,3 +500,53 @@ export function cutoffSuggestions({ settings, bills, debts, txs, goals, today, p
     title: `Ask ${d.title} for the early payoff amount`, body: 'It gives a discount for paying early. If the payoff amount is low, clearing it frees its monthly payment.' });
   return { gap: 0, list: out, covered: 0 };
 }
+
+// ---------- Small cash spending ----------
+export const SMALL = 50; // spending at or under this counts as "small"
+const CAT_WORDS = {
+  fare: ['jeep', 'jeepney', 'tric', 'trike', 'tricycle', 'bus', 'mrt', 'lrt', 'grab', 'angkas', 'joyride', 'taxi', 'fare', 'pamasahe', 'uv', 'fx', 'pedicab', 'parking', 'gas', 'toll'],
+  load: ['load', 'data', 'promo', 'regular load', 'giga', 'unli'],
+  food: ['food', 'kain', 'lunch', 'dinner', 'breakfast', 'almusal', 'tanghalian', 'hapunan', 'merienda', 'meryenda', 'snack', 'snacks', 'candy', 'kendi', 'tubig', 'water',
+    'kape', 'coffee', 'softdrinks', 'soda', 'coke', 'juice', 'tinapay', 'bread', 'pandesal', 'rice', 'kanin', 'ulam', 'fishball', 'kwek', 'chichirya', 'biscuit', 'ice', 'milk tea', 'yakult', 'gum'],
+  household: ['sabon', 'soap', 'shampoo', 'toothpaste', 'detergent', 'grocery', 'groceries', 'tissue', 'plastic', 'kandila', 'yelo'],
+  health: ['gamot', 'medicine', 'biogesic', 'vitamins', 'mask', 'alcohol'],
+  fees: ['fee', 'charge', 'cash out', 'cashout', 'withdraw', 'atm', 'tip', 'xerox', 'print', 'photocopy'],
+};
+// Guess the category from a note like "jeep pauwi" or "candy".
+export function guessCat(note) {
+  const t = ` ${String(note || '').toLowerCase().replace(/[^a-z0-9ñ ]+/g, ' ')} `;
+  if (!t.trim()) return null;
+  for (const [cat, words] of Object.entries(CAT_WORDS)) if (words.some((w) => t.includes(` ${w} `) || t.includes(` ${w}s `))) return cat;
+  return null;
+}
+
+// Most-used notes on small expenses, newest first among ties.
+export function commonNotes(txs, limit = 8) {
+  const seen = new Map();
+  for (const t of [...txs].sort((a, b) => (b.occurred_on > a.occurred_on ? 1 : -1))) {
+    if (t.kind !== 'expense' || !t.note || Number(t.amount) > SMALL) continue;
+    const key = t.note.trim().toLowerCase();
+    const cur = seen.get(key) || { note: t.note.trim(), category: t.category, amount: Number(t.amount), n: 0 };
+    cur.n += 1; seen.set(key, cur);
+  }
+  return [...seen.values()].sort((a, b) => b.n - a.n).slice(0, limit);
+}
+
+// Totals of small expenses for a day and a month.
+export function smallSpend(txs, today) {
+  const day = ymd(today), month = day.slice(0, 7);
+  const small = txs.filter((t) => t.kind === 'expense' && Number(t.amount) <= SMALL);
+  const pick = (list) => ({ count: list.length, total: Math.round(list.reduce((a, t) => a + Number(t.amount), 0) * 100) / 100 });
+  const m = small.filter((t) => t.occurred_on.startsWith(month));
+  const top = {};
+  for (const t of m) { const k = (t.note || 'No note').trim(); top[k] = (top[k] || 0) + Number(t.amount); }
+  return { today: pick(small.filter((t) => t.occurred_on === day)), month: pick(m),
+    top: Object.entries(top).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([note, total]) => ({ note, total: Math.round(total * 100) / 100 })) };
+}
+
+// Counted cash vs the app's balance: what entry fixes the gap.
+export function cashGap(balance, counted) {
+  const diff = Math.round((Number(counted) - Number(balance)) * 100) / 100;
+  if (Math.abs(diff) < 0.01) return null;
+  return diff < 0 ? { kind: 'expense', amount: -diff } : { kind: 'income', amount: diff };
+}

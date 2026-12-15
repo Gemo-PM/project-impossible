@@ -13,6 +13,8 @@ export function ring(p, top, bottom, size = 100) {
     <text x="50" y="66" text-anchor="middle" font-size="9" opacity=".8">${esc(bottom)}</text></svg>`;
 }
 import * as P from './plan.js';
+import { APP_VERSION } from './config.js';
+import { platform } from './updater.js';
 
 const PRI_LABEL = { critical: 'Critical', high: 'High', normal: 'Normal', low: 'Low' };
 const priChip = (p) => `<span class="pri pri-${esc(p)}">${PRI_LABEL[p] || 'Normal'}</span>`;
@@ -163,8 +165,10 @@ export function dashboard(st) {
     <button data-action="add-income"><span class="qi g-mint">${icon('income', 26)}</span>Income</button>
     <button data-action="add-tx"><span class="qi g-rose">${icon('minus', 26)}</span>Expense</button>
     <button data-action="pay-picker"><span class="qi g-violet">${icon('check', 26)}</span>Pay debt</button>
+    <button data-action="quick-cash"><span class="qi g-amber">${icon('cash', 24)}</span>Cash</button>
     <button data-action="wallets"><span class="qi g-sky">${icon('bank', 24)}</span>Bank</button>
   </nav>
+  ${updateCard(st)}
   <div class="grid">
     ${setupCard(st)}
     ${salaryCard(st)}
@@ -637,7 +641,9 @@ export function spendingView(st, f) {
   const spent = sumBy(list.filter((t) => t.kind === 'expense'), (t) => t.amount);
   return `
   <header class="page-head"><div><h1>Spending</h1><p class="muted">${peso(spent)} spent in ${monthYear(m + '-01')}</p></div>
-    <button class="btn primary" data-action="add-tx">${icon('plus', 18)} Add</button></header>
+    <div class="row-actions"><button class="btn" data-action="quick-cash">${icon('cash', 18)} Quick cash</button>
+    <button class="btn primary" data-action="add-tx">${icon('plus', 18)} Add</button></div></header>
+  ${m === cur ? smallCard(st) : ''}
   <section class="card filters">
     <label class="field inline"><span class="lbl">Month</span><select id="f-month" data-filter="month">${months.map((x) =>
       `<option value="${x}" ${x === m ? 'selected' : ''}>${monthYear(x + '-01')}</option>`).join('')}</select></label>
@@ -688,6 +694,11 @@ export function settingsView(st, email) {
     <section class="card"><header class="card-head"><h2>Who you pay</h2><span class="muted">${d.payees.length}</span></header>
       ${d.payees.length ? `<ul class="list">${d.payees.map((p) => `<li><span class="grow">${esc(p.name)}</span><span class="muted">${esc({ bnpl: 'Pay later', credit_card: 'Credit card', lender: 'Lender', person: 'Person', provider: 'Bill provider', other: 'Other' }[p.kind])}</span>
         <button class="icon-btn" data-action="edit-payee" data-id="${esc(p.id)}" aria-label="Edit ${esc(p.name)}">${icon('edit', 18)}</button></li>`).join('')}</ul>` : '<p class="muted">Added when you create debts and bills.</p>'}</section>
+    <section class="card"><header class="card-head"><h2>App</h2><span class="muted">v${esc(APP_VERSION)}</span></header>
+      ${st.update ? `<p>Version <b>${esc(st.update.version)}</b> is out.</p><button class="btn sm primary" data-action="install-update">Update now</button>`
+        : platform() === 'web' ? '<p class="muted">The web version updates by itself when you reload.</p>'
+        : '<button class="btn sm" data-action="check-update">Check for updates</button>'}
+      <button class="btn sm ghost" data-action="whats-new">What's new</button></section>
     <section class="card"><header class="card-head"><h2>Change history</h2><button class="link" data-action="load-audit">Show</button></header>
       <div id="audit"><p class="muted">Every add, edit and delete is recorded.</p></div></section>
   </div>`;
@@ -756,3 +767,26 @@ export function authView(mode, msg) {
     </form></section></main>`;
 }
 const field2 = (l, i) => `<label class="field"><span class="lbl">${l}</span>${i}</label>`;
+
+// ---------- Updates and small cash ----------
+function updateCard(st) {
+  const u = st.update;
+  if (!u) return '';
+  return `<section class="band update-band" role="status">
+    <span class="wic g-mint">${icon('gift', 20)}</span>
+    <div class="grow"><b>Update available: v${esc(u.version)}</b><small>${esc(u.notes[0] || 'A new version of Project Impossible is ready.')}</small></div>
+    <button class="btn sm primary" data-action="install-update">Update now</button></section>`;
+}
+
+function smallCard(st) {
+  const sm = P.smallSpend(st.data.txs, st.today);
+  return `<section class="card small-card">
+    <header class="card-head"><h2>Small cash spending</h2><span class="muted">₱${P.SMALL} and under</span></header>
+    <div class="small-grid">
+      <div><small>Today</small><b>${money(sm.today.total)}</b><span class="muted">${sm.today.count} item${sm.today.count === 1 ? '' : 's'}</span></div>
+      <div><small>This month</small><b>${money(sm.month.total)}</b><span class="muted">${sm.month.count} item${sm.month.count === 1 ? '' : 's'}</span></div>
+    </div>
+    ${sm.top.length ? `<p class="muted">Adds up most: ${sm.top.map((t) => `${esc(t.note)} ${money(t.total)}`).join(' · ')}</p>` : '<p class="muted">Jeep, tubig, candy: log them with Quick cash. Small amounts add up.</p>'}
+    <div class="row-actions"><button class="btn sm primary" data-action="quick-cash">${icon('cash', 16)} Quick cash</button>
+      <button class="btn sm" data-action="count-cash">Count my cash</button></div></section>`;
+}

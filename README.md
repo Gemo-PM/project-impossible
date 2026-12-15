@@ -19,6 +19,13 @@ Bump `version` in `package.json`, `index.html` (application-version) and `src/co
 `publish-vX.Y.Z` branch. The Release workflow builds the web ZIP, the Android APK and the Windows Setup exe,
 and attaches them to a GitHub release `vX.Y.Z`.
 
+## In-app updater
+
+- On open (and every 6 hours) the Android and Windows apps read the latest GitHub release of this repo. If it is newer than `APP_VERSION` in `src/config.js`, Home shows **Update available**.
+- Android: `android-extra/AppUpdater.java` downloads the APK and opens the installer. CI copies it in with `android-extra/setup.sh`, which also sets versionCode/versionName and installs the signing key from the `ANDROID_KEYSTORE_B64` secret. Without that secret each build gets a new key and will not install over the last one.
+- Windows: `desktop/preload.cjs` + `desktop/main.cjs` download `Project-Impossible-Setup-X.Y.Z.exe` and run it silently; it reopens the app.
+- What's new: add the version's lines to `src/release-notes.js`. They become the GitHub release text and show once after updating.
+
 ## Database
 
 Supabase project `gmjquwrywfwwwkpdmjjz`, schema `impossible` (migrations in `supabase/migrations/`).

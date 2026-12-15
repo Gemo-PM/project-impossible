@@ -1,0 +1,13 @@
+// What's new in each version. Shown once after an update, and used as the GitHub release text.
+export const NOTES = {
+  '1.1.0': [
+    'New look: gradient background, new logo, and a home screen with your pay, banks and loans in one place.',
+    'Loans taken straight from your salary go down by themselves every payday.',
+    'Your real take-home pay: gross pay minus tax, government contributions and salary loans.',
+    'Payslip log with yearly totals and averages.',
+    'Quick cash: log small spending like ₱13 jeep or ₱10 candy in two taps.',
+    'Count my cash: type what is in your wallet and the app fixes the Cash balance.',
+    'The app now updates itself: when a new version is out, tap Update now.',
+    'Fixed: the renewal days error, and the name list covering the New debt form on Android.',
+  ],
+};
