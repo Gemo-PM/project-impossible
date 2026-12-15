@@ -1,6 +1,6 @@
 import './styles.css';
 import { sb, loadAll, upd, upsertNotices, auditLog } from './db.js';
-import { esc, icon, toast, money, openModal, field } from './ui.js';
+import { esc, icon, toast, money, openModal, field, logo } from './ui.js';
 import * as V from './views.js';
 import * as F from './forms.js';
 import * as P from './plan.js';
@@ -14,9 +14,10 @@ import { APP_VERSION } from './config.js';
     debts: { label: 'Debts', icon: 'debts', view: V.debtsView },
     bills: { label: 'Bills', icon: 'bills', view: V.billsView },
     spending: { label: 'Spending', icon: 'spend', view: (st) => V.spendingView(st, filters) },
+    payslips: { label: 'Payslips', icon: 'payslip', view: V.payslipsView },
     settings: { label: 'Settings', icon: 'settings', view: (st) => V.settingsView(st, session?.user?.email) },
   };
-  const BOTTOM = ['dashboard', 'plan', 'tracker', 'debts'];
+  const MORE = ['tracker', 'spending', 'bills', 'payslips', 'settings'];
   const root = document.getElementById('app');
   let session = null, st = null, authMode = 'signin', authMsg = null, filters = {}, loading = false;
   let chartObserver = null;
@@ -123,40 +124,58 @@ import { APP_VERSION } from './config.js';
   }
 
   function renderShell() {
+    const nav = (k) => `<a href="#${k}" data-route="${k}">${icon(ROUTES[k].icon)}<span>${ROUTES[k].label}</span></a>`;
     root.innerHTML = `
     <div class="app">
       <aside class="side">
         <a class="brand" href="#dashboard">${logo()}<span>Project<br>Impossible</span></a>
-        <nav aria-label="Main">${Object.entries(ROUTES).map(([k, r]) => `<a href="#${k}" data-route="${k}">${icon(r.icon)}<span>${r.label}</span></a>`).join('')}</nav>
+        <nav aria-label="Main">${Object.keys(ROUTES).map(nav).join('')}</nav>
         <button class="side-out" data-action="sign-out">${icon('out')}<span>Sign out</span></button>
         <small class="ver">v${APP_VERSION}</small>
       </aside>
       <div class="main">
         <header class="top">
-          <a class="brand mobile-only" href="#dashboard">${logo()}<span>Project Impossible</span></a>
+          <a class="brand mobile-only" href="#dashboard">${logo(32)}<span>Project Impossible</span></a>
           <h1 class="top-title desktop-only" id="top-title"></h1>
           <div class="top-actions">
-            <button class="btn primary desktop-only" data-action="add-tx">${icon('plus', 18)} Log expense</button>
+            <button class="btn primary desktop-only" data-action="open-add">${icon('plus', 18)} Add</button>
             <button class="icon-btn bell" data-action="open-notices" aria-label="Notifications">${icon('bell')}<span class="bell-count" hidden></span></button>
-            <button class="icon-btn mobile-only" data-action="open-more" aria-label="More">${icon('more')}</button>
           </div>
         </header>
         <main id="view" tabindex="-1"></main>
       </div>
-      <nav class="bottom" aria-label="Main">${BOTTOM.map((k) => `<a href="#${k}" data-route="${k}">${icon(ROUTES[k].icon)}<span>${ROUTES[k].label}</span></a>`).join('')}
-        <button data-action="open-more" class="more-btn">${icon('more')}<span>More</span></button></nav>
-      <button class="fab mobile-only" data-action="add-tx" aria-label="Log an expense">${icon('plus', 26)}</button>
+      <nav class="bottom" aria-label="Main">${nav('dashboard')}${nav('plan')}
+        <button class="plus" data-action="open-add" aria-label="Add">${icon('plus', 28)}</button>
+        ${nav('debts')}<button data-action="open-more" class="more-btn">${icon('more')}<span>More</span></button></nav>
       <div class="scrim" id="scrim" hidden></div>
       <aside class="panel" id="panel" hidden aria-label="Notifications"></aside>
       <div class="more-sheet" id="more" hidden>
-        ${['spending', 'bills', 'settings'].map((k) => `<a href="#${k}" data-route="${k}">${icon(ROUTES[k].icon)}<span>${ROUTES[k].label}</span></a>`).join('')}
+        ${MORE.map(nav).join('')}
         <button data-action="sign-out">${icon('out')}<span>Sign out</span></button>
       </div>
+      <div class="add-sheet" id="add" hidden role="dialog" aria-label="Add"></div>
     </div>`;
   }
 
-  const logo = () => `<svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" class="logo-bg"/>
-    <path d="M5 25 L13 12 L18 19 L22 13 L27 25Z" class="logo-m"/><path d="M22 13 V5 M22 5 L28 7.5 L22 10" class="logo-f"/></svg>`;
+  // One + for everything: money in, money out, accounts.
+  function addSheet() {
+    const sal = st.payday.salary;
+    const day = (d) => esc(P.parseYmd(P.ymd(d)).toLocaleDateString('en-PH', { month: 'short', day: 'numeric' }));
+    const paid = st.data.paydays.some((p) => p.pay_date === P.ymd(st.period.start));
+    const o = (action, cls, ic, title, note, hl = false) => `<button class="opt ${hl ? 'hl' : ''}" data-action="${action}">
+      <span class="oic ${cls}">${icon(ic, 20)}</span><span class="grow"><b>${title}</b><small>${note}</small></span></button>`;
+    return `<h2>What do you want to add?</h2>
+      <p class="grp">Money in</p>
+      ${o('receive-pay', 'g-mint', 'income', 'Salary', paid ? `${day(st.period.start)} recorded · next payday ${day(st.period.next)}`
+        : `Payday ${day(st.period.start)} · take-home ${money(sal.takeHome)}`, !paid)}
+      ${o('add-income', 'g-sky', 'gift', 'Other income or family help', 'Sideline, 13th month, bonus, gift, refund')}
+      <p class="grp">Money out</p>
+      ${o('add-tx', 'g-rose', 'minus', 'Expense', 'Food, fare, load, anything')}
+      ${o('pay-picker', 'g-violet', 'check', 'Pay a debt or bill', 'Atome, Meralco, PLDT…')}
+      <p class="grp">Accounts</p>
+      ${o('wallets', 'g-amber', 'bank', 'Banks and e-wallets', 'Add BPI, GCash, Maya · move money between them')}
+      ${o('add-payslip', 'g-violet', 'payslip', 'Payslip', 'Log the numbers from a payslip')}`;
+  }
 
   function render() {
     if (!st) return;
@@ -169,7 +188,7 @@ import { APP_VERSION } from './config.js';
     document.getElementById('top-title').textContent = { dashboard: 'Dashboard', plan: 'Payday plan' }[r] || ROUTES[r].label;
     document.title = `${ROUTES[r].label} · Project Impossible`;
     document.querySelectorAll('[data-route]').forEach((a) => a.classList.toggle('active', a.dataset.route === r));
-    document.querySelector('.more-btn')?.classList.toggle('active', ['spending', 'bills', 'settings'].includes(r));
+    document.querySelector('.more-btn')?.classList.toggle('active', MORE.includes(r));
     updateBell();
     window.scrollTo(0, keepScroll);
     const svg = document.getElementById('debt-chart');
@@ -186,7 +205,7 @@ import { APP_VERSION } from './config.js';
     setTimeout(markAllRead, 2500);
   }
   function closeOverlays() {
-    ['panel', 'more', 'scrim'].forEach((id) => { const el = document.getElementById(id); if (el) el.hidden = true; });
+    ['panel', 'more', 'add', 'scrim'].forEach((id) => { const el = document.getElementById(id); if (el) el.hidden = true; });
   }
   async function markAllRead() {
     const unread = st.data.notices.filter((x) => !x.read_at);
@@ -202,6 +221,14 @@ import { APP_VERSION } from './config.js';
   const actions = {
     'retry': () => reload(),
     'add-tx': () => F.txForm(),
+    'add-income': () => F.txForm(null, 'income'),
+    'open-add': () => { const a = document.getElementById('add'); a.innerHTML = addSheet(); a.hidden = false; document.getElementById('scrim').hidden = false; },
+    'pay-picker': () => F.payPicker(),
+    'wallets': () => F.walletsModal(),
+    'transfer': () => F.transferForm(),
+    'add-payslip': () => F.payslipForm(),
+    'edit-payslip': (id) => F.payslipForm(id),
+    'use-payslips': () => F.usePayslipAverages(),
     'edit-tx': (id) => F.txForm(id),
     'add-debt': () => F.debtForm(),
     'edit-debt': (id) => F.debtForm(id),
@@ -261,7 +288,7 @@ import { APP_VERSION } from './config.js';
     if (!a || a.tagName === 'SELECT' || a.tagName === 'INPUT') return;
     const fn = actions[a.dataset.action];
     if (!fn) return;
-    if (a.dataset.action !== 'open-notices' && a.dataset.action !== 'read-all') closeOverlays();
+    if (!['open-notices', 'read-all'].includes(a.dataset.action)) closeOverlays();
     try { await fn(a.dataset.id, a); } catch (err) { toast(err.message || String(err)); }
   });
 

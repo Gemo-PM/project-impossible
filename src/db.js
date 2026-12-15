@@ -9,10 +9,17 @@ export const sb = createClient(SUPABASE_URL, SUPABASE_KEY, {
 
 const fail = (error) => { if (error) throw error; };
 
+// Count payroll deductions up to today before loading (also done nightly by the database).
+export async function applySalaryDeductions() {
+  const { error } = await sb.rpc('apply_salary_deductions');
+  return !error;
+}
+
 export async function loadAll() {
+  await applySalaryDeductions();
   const since = ymd(addDays(new Date(), -400));
   const q = (t, f = (x) => x) => f(sb.from(t).select('*'));
-  const [settings, wallets, payees, debts, bills, paydays, allocations, payments, txs, goals, snapshots, notices] =
+  const [settings, wallets, payees, debts, bills, paydays, allocations, payments, txs, goals, snapshots, notices, payslips] =
     await Promise.all([
       q('settings', (x) => x.maybeSingle()),
       q('wallets', (x) => x.order('created_at')),
@@ -26,12 +33,14 @@ export async function loadAll() {
       q('goals', (x) => x.order('created_at')),
       q('monthly_snapshots', (x) => x.order('month')),
       q('notifications', (x) => x.order('created_at', { ascending: false }).limit(100)),
+      q('payslips', (x) => x.order('pay_date', { ascending: false })),
     ]);
+  if (payslips.error) payslips.data = []; // older database without the payslip log
   for (const r of [settings, wallets, payees, debts, bills, paydays, allocations, payments, txs, goals, snapshots, notices]) fail(r.error);
   return {
     settings: settings.data, wallets: wallets.data, payees: payees.data, debts: debts.data, bills: bills.data,
     paydays: paydays.data, allocations: allocations.data, payments: payments.data, txs: txs.data,
-    goals: goals.data, snapshots: snapshots.data, notices: notices.data,
+    goals: goals.data, snapshots: snapshots.data, notices: notices.data, payslips: payslips.data,
   };
 }
 

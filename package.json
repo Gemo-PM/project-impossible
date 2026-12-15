@@ -2,7 +2,7 @@
   "name": "project-impossible",
   "productName": "Project Impossible",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Personal finance and debt payoff tracker",
   "type": "module",
   "main": "desktop/main.cjs",

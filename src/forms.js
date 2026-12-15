@@ -1,5 +1,5 @@
 // Add and edit forms (modals). Each saves to Supabase and then reloads.
-import { esc, money, peso, openModal, field, num, text, dateInput, select, chips, toggle, n, s, toast } from './ui.js';
+import { esc, money, peso, openModal, field, num, text, dateInput, select, chips, toggle, n, s, toast, icon } from './ui.js';
 import { ins, upd, del, insMany } from './db.js';
 import * as P from './plan.js';
 import { CATS } from './views.js';
@@ -58,24 +58,35 @@ function wirePriority(form, kindOf) {
 }
 
 // ---------- Debt ----------
+const TINTS = ['#ff5c7a', '#ff7a2e', '#2e8fff', '#12b981', '#8b7bff', '#f59e0b', '#06b6d4', '#ec4899'];
+const tint = (name) => TINTS[[...name].reduce((a, c) => a + c.charCodeAt(0), 0) % TINTS.length];
+const PAYEE_KINDS = [['bnpl', 'Pay later / lending app'], ['credit_card', 'Credit card'], ['lender', 'Bank, salary loan or lender'], ['person', 'Person'], ['other', 'Other']];
+const perMonth = () => ctx.st.settings.pay_days?.length || 2;
+
 export function debtForm(id) {
   const x = ctx.st.data.debts.find((d) => d.id === id) || { kind: 'installment', priority: 'normal' };
   const payee = ctx.st.data.payees.find((p) => p.id === x.payee_id);
   const known = ctx.st.data.payees.filter((p) => p.kind !== 'provider').map((p) => p.name);
-  const quick = [...new Set([...PAYEE_PRESETS.bnpl.slice(0, 4), ...known])].slice(0, 10);
+  const quick = [...new Set([...(payee ? [payee.name] : []), ...known, ...PAYEE_PRESETS.bnpl])].slice(0, 11);
   const ml = P.monthsLeft(x);
+  const sal = !!x.salary_deducted;
   const body = `
     <fieldset class="group"><legend>Who do you owe?</legend>
-      <div class="chips" id="payee-quick">${quick.map((q) => `<button type="button" class="chip-btn ${payee?.name === q ? 'on' : ''}" data-payee="${esc(q)}">${esc(q)}</button>`).join('')}</div>
-      <div class="two">${field('Name', text('payee', payee?.name || '', 'list="payee-list" required placeholder="Atome, BPI card, Tita Lorna"'))}
-      ${field('Type', select('payee_kind', [['bnpl', 'Pay later / lending app'], ['credit_card', 'Credit card'], ['lender', 'Bank or lender'], ['person', 'Person'], ['other', 'Other']], payee?.kind || 'bnpl'))}</div>
-      <datalist id="payee-list">${[...new Set([...PAYEE_PRESETS.bnpl, ...known])].map((p) => `<option value="${esc(p)}">`).join('')}</datalist>
+      <div class="tiles" id="payee-tiles">${quick.map((q) => `<button type="button" class="tile ${payee?.name === q ? 'on' : ''}" data-payee="${esc(q)}">
+        <span class="tl" style="background:${tint(q)}">${esc(q.charAt(0).toUpperCase())}</span>${esc(q)}</button>`).join('')}
+        <button type="button" class="tile new" data-payee-new><span class="tl">+</span>Someone else</button></div>
+      <div class="two" id="payee-new" hidden>${field('Name', text('payee', payee?.name || '', 'autocomplete="off" placeholder="BPI card, Uploan, Tita Lorna"'))}
+        ${field('Type', select('payee_kind', PAYEE_KINDS, payee?.kind || 'bnpl'))}</div>
     </fieldset>
-    ${field('What for?', text('title', x.title || '', 'required placeholder="Phone, groceries, cash loan"'))}
-    <fieldset class="group"><legend>Kind</legend>${chips('kind', [['installment', 'Installment (fixed monthly)'], ['revolving', 'Credit card'], ['personal', 'Personal / no interest']], x.kind)}</fieldset>
+    <fieldset class="group"><legend>What kind?</legend>${chips('kind', [['installment', 'Monthly / installment'], ['revolving', 'Credit card'], ['personal', 'Personal / no interest']], x.kind)}</fieldset>
+    ${field('What for? (optional)', text('title', x.title || '', 'placeholder="Phone, salary loan, cash loan"'))}
     <div class="k k-installment">
-      <div class="two">${field('Monthly payment', num('i_monthly', x.monthly_payment || ''))}${field('Months left', num('i_months', ml || '', 'step="1"'))}</div>
-      <p class="hint" id="i-total"></p>
+      ${toggle('salary_deducted', 'Taken from my salary every payday (payroll deduction)', sal)}
+      <div id="sal-fields" class="two">${field('Amount each payday', num('per_cutoff', x.per_cutoff || ''))}
+        ${field('Balance now', num('s_balance', sal ? x.balance : ''), "As shown in the lender's app")}</div>
+      <p class="calc" id="sal-calc"></p>
+      <div id="mo-fields"><div class="two">${field('Monthly payment', num('i_monthly', sal ? '' : x.monthly_payment || ''))}${field('Months left', num('i_months', sal ? '' : ml || '', 'step="1"'))}</div>
+      <p class="hint" id="i-total"></p></div>
       <fieldset class="group"><legend>Real interest (optional)</legend>
         <p class="hint">Don't know the interest? Enter what you actually received and the full term. The app works out the real rate.</p>
         <div class="two">${field('Amount received', num('amount_received', x.amount_received || ''))}${field('Full term (months)', num('term_months', x.term_months || '', 'step="1"'))}</div>
@@ -88,30 +99,46 @@ export function debtForm(id) {
       <div class="two">${field('Balance owed', num('balance', x.balance || ''))}${field('Monthly payment / minimum', num('monthly', x.monthly_payment || ''), 'Leave empty if none')}</div>
       ${field('Interest per year (%)', num('apr', x.apr ?? ''), 'Leave empty if unknown. Cards are assumed 3% a month.')}
     </div>
-    ${field('Due day of the month', num('due_day', x.due_day || '', 'step="1" min="1" max="31"'))}
-    <fieldset class="group"><legend>Renewal</legend>
+    <div id="due-box">${field('Due day of the month', num('due_day', x.due_day || '', 'step="1" min="1" max="31"'))}</div>
+    <fieldset class="group" id="renew-box"><legend>Renewal</legend>
       ${toggle('can_renew', 'The lender lets me renew or extend (pay a fee, move the due date)', x.can_renew)}
       <div class="two" id="renew-fields">${field('Renewal fee', num('renew_fee', x.renew_fee || ''))}${field('Moves the due date by (days)', num('renew_days', x.renew_days || 30, 'step="1" min="1" max="365"'))}</div>
     </fieldset>
     ${priorityBlock(x, 'debt')}`;
   const form = openModal(id ? 'Edit debt' : 'New debt', body, async (fd) => {
     const kind = fd.get('kind');
-    const row = { title: s(fd, 'title'), kind, due_day: n(fd, 'due_day'), priority: fd.get('priority'),
+    const payeeName = s(fd, 'payee');
+    if (!payeeName) throw new Error('Pick who you owe, or tap "Someone else" and type the name.');
+    const salary = kind === 'installment' && fd.has('salary_deducted');
+    const row = { title: s(fd, 'title') || payeeName, kind, due_day: salary ? null : n(fd, 'due_day'), priority: fd.get('priority'),
       late_fee: n(fd, 'late_fee') || 0, has_cutoff: fd.has('has_cutoff'), has_collection: fd.has('has_collection'), affects_credit: fd.has('affects_credit'),
-      can_renew: fd.has('can_renew'), renew_fee: fd.has('can_renew') ? n(fd, 'renew_fee') || 0 : 0, renew_days: fd.has('can_renew') ? n(fd, 'renew_days') : null };
-    if (!row.title) throw new Error('Add what the debt is for.');
-    if (row.due_day != null && (row.due_day < 1 || row.due_day > 31)) throw new Error('Due day must be 1 to 31.');
-    if (kind === 'installment') {
+      can_renew: !salary && fd.has('can_renew'), renew_fee: 0, renew_days: null, salary_deducted: salary, per_cutoff: null };
+    if (row.title.length > 80) throw new Error('Keep "What for?" under 80 characters.');
+    if (row.can_renew) {
+      const days = Math.round(n(fd, 'renew_days') ?? 30);
+      if (!(days >= 1 && days <= 365)) throw new Error('Renewal moves the due date by 1 to 365 days. Most lenders give 15 or 30.');
+      Object.assign(row, { renew_days: days, renew_fee: n(fd, 'renew_fee') || 0 });
+    }
+    if (row.due_day != null && !(Number.isInteger(row.due_day) && row.due_day >= 1 && row.due_day <= 31)) throw new Error('Due day is a day of the month, 1 to 31.');
+    const terms = { amount_received: n(fd, 'amount_received'), term_months: n(fd, 'term_months') != null ? Math.round(n(fd, 'term_months')) : null,
+      apr: null, early_discount: { yes: true, no: false }[fd.get('early_discount')] ?? null };
+    if (terms.term_months != null && !(terms.term_months >= 1 && terms.term_months <= 600)) throw new Error('Full term is 1 to 600 months.');
+    if (salary) {
+      const pc = n(fd, 'per_cutoff'), bal = n(fd, 's_balance');
+      if (!(pc > 0)) throw new Error('Enter the amount taken from each payday.');
+      if (!(bal > 0)) throw new Error("Enter the balance now, as shown in the lender's app.");
+      Object.assign(row, terms, { per_cutoff: pc, monthly_payment: Math.round(pc * perMonth() * 100) / 100, balance: bal });
+      if (!id || !x.salary_deducted || Number(x.balance) !== bal) row.deducted_through = today();
+    } else if (kind === 'installment') {
       const m = n(fd, 'i_monthly'), k = n(fd, 'i_months');
       if (!(m > 0 && k > 0)) throw new Error('Enter the monthly payment and how many months are left.');
-      Object.assign(row, { monthly_payment: m, balance: Math.round(m * k * 100) / 100, amount_received: n(fd, 'amount_received'),
-        term_months: n(fd, 'term_months'), apr: null, early_discount: { yes: true, no: false }[fd.get('early_discount')] ?? null });
+      Object.assign(row, terms, { monthly_payment: m, balance: Math.round(m * k * 100) / 100 });
     } else {
       const b = n(fd, 'balance');
       if (!(b > 0)) throw new Error('Enter the balance owed.');
       Object.assign(row, { balance: b, monthly_payment: n(fd, 'monthly') || 0, apr: n(fd, 'apr'), amount_received: null, term_months: null, early_discount: null });
     }
-    row.payee_id = await payeeId(s(fd, 'payee'), fd.get('payee_kind'));
+    row.payee_id = await payeeId(payeeName, fd.get('payee_kind'));
     if (id) {
       if (Number(x.original_amount) < row.balance) row.original_amount = row.balance;
       if (x.status === 'paid' && row.balance > 0) { row.status = 'active'; row.paid_at = null; }
@@ -123,29 +150,53 @@ export function debtForm(id) {
     }
     await ctx.reload(); toast(id ? 'Debt saved' : 'Debt added');
   }, id ? { danger: { label: 'Delete', run: () => confirmDelete('debts', id, x.title) } } : {});
-  const showKind = () => {
-    const k = form.querySelector('input[name=kind]:checked').value;
+
+  const q = (sel) => form.querySelector(sel);
+  const kindNow = () => q('input[name=kind]:checked').value;
+  const salaryOn = () => kindNow() === 'installment' && q('[name=salary_deducted]').checked;
+  const sync = () => {
+    const k = kindNow();
     form.querySelectorAll('.k').forEach((el) => { el.hidden = !el.classList.contains(`k-${k}`); });
+    const sOn = salaryOn();
+    q('#sal-fields').hidden = !sOn; q('#sal-calc').hidden = !sOn; q('#mo-fields').hidden = sOn;
+    q('#due-box').hidden = sOn; q('#renew-box').hidden = sOn;
+    q('#renew-fields').hidden = !q('[name=can_renew]').checked;
   };
   const calc = () => {
     const fd = new FormData(form);
-    const m = n(fd, 'i_monthly'), k = n(fd, 'i_months'), r = n(fd, 'amount_received'), t = n(fd, 'term_months');
-    form.querySelector('#i-total').textContent = m && k ? `Balance: ${money(m * k)} (${money(m)} × ${k})` : '';
+    const sOn = salaryOn();
+    const pc = n(fd, 'per_cutoff'), bal = n(fd, 's_balance');
+    const m = sOn ? (pc || 0) * perMonth() : n(fd, 'i_monthly');
+    const k = n(fd, 'i_months'), r = n(fd, 'amount_received'), t = n(fd, 'term_months');
+    q('#i-total').textContent = !sOn && m && k ? `Balance: ${money(m * k)} (${money(m)} × ${k})` : '';
+    if (sOn && pc > 0 && bal > 0) {
+      const e = P.salaryLoanEnds([{ id: 'x', title: '', status: 'active', salary_deducted: true, per_cutoff: pc, balance: bal, deducted_through: today() }], ctx.st.settings, new Date())[0];
+      q('#sal-calc').innerHTML = `<span><b>${e.left} paydays left</b> · ${money(m)} a month</span>
+        <span>Last deduction about <b>${e.last ? esc(e.last.toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric' })) : '—'}</b>. After that you take home ${money(pc)} more each payday.</span>`;
+    } else q('#sal-calc').innerHTML = '';
     const rate = P.impliedMonthlyRate(r, m, t);
     const flat = P.flatMonthlyRate(r, m, t);
-    form.querySelector('#i-rate').innerHTML = rate == null ? '' : rate === 0 ? 'No interest: you pay back what you received.'
+    q('#i-rate').innerHTML = rate == null ? '' : rate === 0 ? 'No interest: you pay back what you received.'
       : `Total to pay ${money(m * t)} for ${money(r)} received. Real interest <b>~${(rate * 100).toFixed(1)}% a month</b> (~${Math.round(((1 + rate) ** 12 - 1) * 100)}% a year). Lenders would quote it as ${(flat * 100).toFixed(2)}% a month.`;
   };
-  const renewSync = () => { form.querySelector('#renew-fields').hidden = !form.querySelector('[name=can_renew]').checked; };
-  form.addEventListener('change', () => { showKind(); renewSync(); }); form.addEventListener('input', calc); renewSync();
+  form.addEventListener('change', () => { sync(); calc(); }); form.addEventListener('input', calc);
+  // Payee tiles: tap one, or "Someone else" to type a name. No dropdown list, so nothing covers the form.
+  const box = q('#payee-new'), nameIn = q('[name=payee]');
   form.querySelectorAll('[data-payee]').forEach((b) => b.addEventListener('click', () => {
-    form.querySelector('[name=payee]').value = b.dataset.payee;
+    nameIn.value = b.dataset.payee;
     const p = ctx.st.data.payees.find((x) => x.name === b.dataset.payee);
-    form.querySelector('[name=payee_kind]').value = p?.kind || (PAYEE_PRESETS.bnpl.includes(b.dataset.payee) ? 'bnpl' : 'other');
-    form.querySelectorAll('[data-payee]').forEach((o) => o.classList.toggle('on', o === b));
+    q('[name=payee_kind]').value = p?.kind && p.kind !== 'provider' ? p.kind : PAYEE_PRESETS.bnpl.includes(b.dataset.payee) ? 'bnpl' : 'other';
+    form.querySelectorAll('.tile').forEach((o) => o.classList.toggle('on', o === b));
+    box.hidden = true;
   }));
-  showKind(); calc();
-  wirePriority(form, () => form.querySelector('input[name=kind]:checked').value);
+  q('[data-payee-new]').addEventListener('click', (e) => {
+    form.querySelectorAll('.tile').forEach((o) => o.classList.toggle('on', o === e.currentTarget));
+    if (quick.includes(nameIn.value)) nameIn.value = '';
+    q('[name=payee_kind]').value = 'lender';
+    box.hidden = false; nameIn.focus();
+  });
+  sync(); calc();
+  wirePriority(form, () => kindNow());
 }
 
 async function confirmDelete(table, id, label) {
@@ -161,7 +212,7 @@ async function confirmDelete(table, id, label) {
 // ---------- Debt payment ----------
 export function payDebtForm(id, amount) {
   const d = ctx.st.data.debts.find((x) => x.id === id);
-  const amt = amount || P.minPayment(d) || '';
+  const amt = amount || (P.isSalary(d) ? '' : P.minPayment(d)) || '';
   openModal(`Pay ${d.title}`, `
     <p class="muted">Balance ${money(d.balance)}${Number(d.monthly_payment) ? ` · monthly ${money(d.monthly_payment)}` : ''}</p>
     <div class="two">${field('Amount', num('amount', Math.round(Number(amt) * 100) / 100, 'required'))}${field('Date', dateInput('paid_on', today()))}</div>
@@ -259,8 +310,8 @@ export function billForm(id) {
   const payee = ctx.st.data.payees.find((p) => p.id === x.payee_id);
   const body = `
     <div class="two">${field('Category', select('category', BILL_CATS, x.category))}
-    ${field('Provider', text('payee', payee?.name || '', 'list="prov-list" placeholder="Meralco, PLDT…"'))}</div>
-    <datalist id="prov-list"></datalist>
+    ${field('Provider', text('payee', payee?.name || '', 'autocomplete="off" placeholder="Meralco, PLDT…"'))}</div>
+    <div class="chips" id="prov-list"></div>
     ${field('Name', text('title', x.title || '', 'required placeholder="Electricity"'))}
     <div class="two">${field('Usual amount', num('amount', x.amount || '', 'required'))}${field('Due day of the month', num('due_day', x.due_day, 'step="1" min="1" max="31" required'))}</div>
     ${toggle('variable', 'Changes every month (the plan uses the average of the last 3)', x.variable)}
@@ -276,13 +327,21 @@ export function billForm(id) {
     await ctx.reload(); toast(id ? 'Bill saved' : 'Bill added');
   }, id ? { danger: { label: 'Delete', run: () => confirmDelete('bills', id, x.title) } } : {});
   const cat = form.querySelector('[name=category]');
+  const provChips = () => {
+    const box = form.querySelector('#prov-list');
+    box.innerHTML = (PAYEE_PRESETS.provider[cat.value] || []).map((p) => `<button type="button" class="chip-btn" data-prov="${esc(p)}">${esc(p)}</button>`).join('');
+    box.querySelectorAll('[data-prov]').forEach((b) => (b.onclick = () => {
+      form.querySelector('[name=payee]').value = b.dataset.prov;
+      box.querySelectorAll('.chip-btn').forEach((o) => o.classList.toggle('on', o === b));
+    }));
+  };
   const sync = () => {
-    form.querySelector('#prov-list').innerHTML = (PAYEE_PRESETS.provider[cat.value] || []).map((p) => `<option value="${esc(p)}">`).join('');
+    provChips();
     const t = form.querySelector('[name=title]');
     if (!t.value || BILL_CATS.some(([, l]) => l === t.value)) t.value = BILL_CATS.find(([v]) => v === cat.value)[1];
     if (!id && ['electricity', 'water'].includes(cat.value)) form.querySelector('[name=variable]').checked = true;
   };
-  cat.addEventListener('change', sync); if (!id) sync(); else form.querySelector('#prov-list').innerHTML = (PAYEE_PRESETS.provider[cat.value] || []).map((p) => `<option value="${esc(p)}">`).join('');
+  cat.addEventListener('change', sync); if (!id) sync(); else provChips();
   wirePriority(form, () => 'bill');
 }
 
@@ -303,8 +362,9 @@ export function payBillForm(id, amount) {
 }
 
 // ---------- Transactions ----------
-export function txForm(id) {
-  const x = ctx.st.data.txs.find((t) => t.id === id) || { kind: 'expense', category: 'food', occurred_on: today(), wallet_id: defaultWallet() };
+const INCOME_CATS = [['sideline', 'Sideline'], ['bonus', '13th month / bonus'], ['refund', 'Refund'], ['income', 'Other']];
+export function txForm(id, preset = 'expense') {
+  const x = ctx.st.data.txs.find((t) => t.id === id) || { kind: preset, category: preset === 'expense' ? 'food' : preset, occurred_on: today(), wallet_id: defaultWallet() };
   if (x.kind === 'bill') return payBillEdit(x);
   const st = ctx.st;
   const monthGiven = st.data.txs.filter((t) => t.kind === 'family_out' && t.occurred_on.slice(0, 7) === today().slice(0, 7) && t.id !== id)
@@ -312,19 +372,21 @@ export function txForm(id) {
   const body = `
     ${chips('kind', [['expense', 'Expense'], ['family_out', 'Gave to family'], ['family_in', 'Help received'], ['income', 'Other income']], x.kind)}
     ${field('Amount', num('amount', x.amount || '', 'required class="big-input" placeholder="0"'))}
-    <div class="k k-expense">${chips('category', CATS, x.category)}</div>
+    <div class="k k-expense">${chips('category', CATS, x.kind === 'expense' ? x.category : 'food')}</div>
+    <div class="k k-income">${chips('icat', INCOME_CATS, x.kind === 'income' ? x.category : 'sideline')}</div>
     <div class="k k-family_out"><p class="suggest" id="fam-room"></p></div>
     <div class="k k-family_in"><p class="hint">Help is never counted ahead of time. After you save, the app suggests where it should go.</p></div>
     <div class="two">${field('Wallet', select('wallet_id', walletOpts(), x.wallet_id || ''))}${field('Date', dateInput('occurred_on', x.occurred_on))}</div>
     ${field('Note (optional)', text('note', x.note || '', 'placeholder="Lunch, jeep, gift for Nanay"'))}`;
   const form = openModal(id ? 'Edit entry' : 'Add', body, async (fd) => {
     const kind = fd.get('kind');
-    const row = { kind, amount: n(fd, 'amount'), category: kind === 'expense' ? fd.get('category') || 'other' : kind,
+    const row = { kind, amount: n(fd, 'amount'), category: kind === 'expense' ? fd.get('category') || 'other' : kind === 'income' ? fd.get('icat') || 'income' : kind,
       wallet_id: s(fd, 'wallet_id'), occurred_on: fd.get('occurred_on') || today(), note: s(fd, 'note') };
     if (!(row.amount > 0)) throw new Error('Enter an amount.');
     if (id) await upd('transactions', id, row); else await ins('transactions', row);
     await ctx.reload();
     if (!id && kind === 'family_in') return suggestHelp(row.amount);
+    if (!id && kind === 'income' && row.category === 'bonus') return bonusSuggest(row.amount);
     toast(id ? 'Saved' : `${money(row.amount)} logged`);
   }, id ? { danger: { label: 'Delete', run: () => confirmDelete('transactions', id, 'Entry') } } : {});
   const sync = () => {
@@ -361,15 +423,52 @@ function suggestHelp(amount) {
     { submitLabel: target ? `Pay ${target.title}` : 'OK' });
 }
 
+// A 13th month or bonus: emergency fund first, then the most expensive debt.
+function bonusSuggest(amount) {
+  const st = ctx.st;
+  const sp = P.bonusSplit(amount, { goals: st.data.goals, debts: st.data.debts });
+  const em = st.data.goals.find((g) => g.kind === 'emergency' && !g.done_at);
+  const t = sp.target;
+  const early = t && t.kind === 'installment' && t.early_discount !== true;
+  const form = openModal('Bonus received', `
+    <p>${money(amount)} logged. A good split:</p>
+    <ul class="pick-list">
+      ${sp.save > 0 ? `<li><button type="button" data-b="save"><span class="oic g-mint" style="width:36px;height:36px;border-radius:12px;display:grid;place-items:center;color:#fff">${'₱'}</span>
+        <span class="grow"><b>${money(sp.save)} to your emergency fund</b><small>So the next short payday doesn't need a new loan.</small></span></button></li>` : ''}
+      ${t && sp.debt > 0 ? `<li><button type="button" data-b="pay"><span class="oic g-violet" style="width:36px;height:36px;border-radius:12px;display:grid;place-items:center;color:#fff">✓</span>
+        <span class="grow"><b>${money(sp.debt)} to ${esc(t.title)}</b><small>Your most expensive debt (~${(sp.rate * 100).toFixed(1)}% a month).${early ? ` Ask ${esc(t.title)} for the early payoff amount first: paying early only saves money if they lower the interest.` : ''}</small></span></button></li>` : ''}
+      ${sp.keep > 0 ? `<li><button type="button" disabled><span class="grow"><b>Keep ${money(sp.keep)}</b><small>Everything else is covered.</small></span></button></li>` : ''}
+    </ul>`, null);
+  form.querySelector('[data-b=save]')?.addEventListener('click', async () => {
+    await upd('goals', em.id, { current_amount: Number(em.current_amount) + sp.save }); await ctx.reload(); toast(`${money(sp.save)} added to the emergency fund`);
+    form.querySelector('[data-b=save]').disabled = true;
+  });
+  form.querySelector('[data-b=pay]')?.addEventListener('click', () => payDebtForm(t.id, sp.debt));
+}
+
 // ---------- Payday received ----------
 export function receivePayForm() {
   const st = ctx.st;
+  const when = esc(P.parseYmd(P.ymd(st.period.start)).toLocaleDateString('en-PH', { month: 'long', day: 'numeric' }));
+  const done = st.data.paydays.find((p) => p.pay_date === P.ymd(st.period.start));
+  const sal = st.payday.salary;
+  if (done) {
+    return openModal(`Salary for ${when}`, `<p class="muted">Already recorded. Fix the amount if it was different.</p>
+      ${field('Amount received', num('received', done.received, 'required'))}`, async (fd) => {
+      const received = n(fd, 'received');
+      if (!(received >= 0)) throw new Error('Enter the amount received.');
+      await upd('paydays', done.id, { received }); await ctx.reload(); toast('Saved');
+    });
+  }
   openModal('Salary received', `
-    <p class="muted">Payday ${esc(P.parseYmd(P.ymd(st.period.start)).toLocaleDateString('en-PH', { month: 'long', day: 'numeric' }))}. Saving this locks in the plan so you can compare it with what you actually pay.</p>
-    <div class="two">${field('Amount received', num('received', st.settings.pay_amount, 'required'))}${field('Into', select('wallet_id', walletOpts(), st.data.wallets.find((w) => w.kind === 'bank')?.id || ''))}</div>`, async (fd) => {
+    <p class="muted">Payday ${when}. Saving this locks in the plan so you can compare it with what you actually pay.</p>
+    ${sal.loans.length || sal.gov ? `<div class="calc">${sal.mode === 'gross' ? `<span>Gross ${money(sal.gross)} − tax and government ${money(sal.gov)}</span>` : ''}
+      ${sal.loans.map((l) => `<span>− ${esc(l.label)} ${money(l.amount)} (taken from salary)</span>`).join('')}
+      <span><b>Take-home ${money(sal.takeHome)}</b></span></div>` : ''}
+    <div class="two">${field('Amount received', num('received', Math.round(sal.takeHome * 100) / 100, 'required'))}${field('Into', select('wallet_id', walletOpts(), st.data.wallets.find((w) => w.kind === 'bank' && !w.archived)?.id || ''))}</div>`, async (fd) => {
     const received = n(fd, 'received');
     if (!(received >= 0)) throw new Error('Enter the amount received.');
-    const pd = await ins('paydays', { pay_date: P.ymd(st.period.start), expected: st.settings.pay_amount, received, wallet_id: s(fd, 'wallet_id') });
+    const pd = await ins('paydays', { pay_date: P.ymd(st.period.start), expected: Math.max(0, Math.round(sal.takeHome * 100) / 100), received, wallet_id: s(fd, 'wallet_id') });
     await insMany('payday_allocations', st.payday.lines.map((l) => ({ payday_id: pd.id, kind: l.kind, ref_id: l.ref || null, label: l.label, planned: l.amount })));
     await ctx.reload(); toast('Payday recorded. Every peso has a job.');
   });
@@ -380,17 +479,30 @@ export function payForm() {
   const s0 = ctx.st.settings;
   const em = ctx.st.data.goals.find((g) => g.kind === 'emergency');
   const days = s0.pay_days || [15, 31];
-  openModal('Pay and budget', `
-    ${field('Salary each payday', num('pay_amount', s0.pay_amount || '', 'required'), 'Take-home, after deductions')}
+  const loans = ctx.st.data.debts.filter((d) => d.status === 'active' && P.isSalary(d) && Number(d.balance) > 0);
+  const form = openModal('Pay and budget', `
+    <fieldset class="group"><legend>Your pay</legend>
+      ${field('Gross pay each payday', num('gross_pay', Number(s0.gross_pay) || ''), '"Gross Pay" on your payslip, before tax, government and loans')}
+      <div class="two">${field('Tax + government, 1st payday', num('deduct_first', Number(s0.deduct_first) || ''), 'Tax, SSS, PhilHealth, Pag-IBIG, provident')}
+        ${field('Tax + government, 2nd payday', num('deduct_second', Number(s0.deduct_second) || ''), 'Often smaller: some only come out once a month')}</div>
+      ${loans.length ? `<p class="hint">Loans taken from salary (from your debts): ${loans.map((d) => `${esc(d.title)} ${money(d.per_cutoff)}`).join(', ')}.</p>` : '<p class="hint">Loans taken from your salary: add them as debts and tick "Taken from my salary".</p>'}
+      <div class="calc" id="pay-calc"></div>
+      <details ${Number(s0.gross_pay) > 0 ? '' : 'open'}><summary class="hint">Don't know your gross pay?</summary>
+        ${field('Take-home each payday', num('pay_amount', s0.pay_amount || ''), 'Only used when gross pay is empty')}</details>
+    </fieldset>
     <div class="two">${field('First payday', num('pd1', days[0] ?? 15, 'step="1" min="1" max="31"'))}${field('Second payday', num('pd2', days[1] ?? 31, 'step="1" min="1" max="31"'), '31 = last day of the month')}</div>
     ${field('If payday is on a weekend', select('weekend_rule', [['before', 'Paid the Friday before'], ['after', 'Paid the Monday after'], ['none', 'Same day']], s0.weekend_rule))}
     <div class="two">${field('Daily spending estimate', num('daily_budget', s0.daily_budget), 'Food, fare, everyday. After 2 weeks of logs the app uses your real average.')}
     ${field('Family limit per month', num('family_limit', s0.family_limit), 'Most you plan to give')}</div>
-    <div class="two">${field('Emergency buffer goal', num('buffer', em?.target_amount ?? s0.buffer_goal))}${field('Debt-free target', dateInput('target_date', s0.target_date))}</div>
+    <div class="two">${field('Emergency fund goal', num('buffer', em?.target_amount ?? s0.buffer_goal))}${field('Debt-free target', dateInput('target_date', s0.target_date))}</div>
     ${field('Remind me before due dates', select('notify_days_before', [[0, 'On the day'], [1, '1 day before'], [2, '2 days before'], [3, '3 days before']], s0.notify_days_before))}`, async (fd) => {
-    const pd = [n(fd, 'pd1'), n(fd, 'pd2')].filter((x) => x >= 1 && x <= 31);
+    const pd = [n(fd, 'pd1'), n(fd, 'pd2')].filter((x) => Number.isInteger(x) && x >= 1 && x <= 31);
     if (!pd.length) throw new Error('Enter at least one payday (1 to 31).');
-    await upd('settings', ctx.userId, { pay_amount: n(fd, 'pay_amount') || 0, pay_days: [...new Set(pd)].sort((a, b) => a - b), weekend_rule: fd.get('weekend_rule'),
+    const gross = n(fd, 'gross_pay') || 0, d1 = n(fd, 'deduct_first') || 0, d2 = n(fd, 'deduct_second') || 0;
+    if (gross > 0 && (d1 > gross || d2 > gross)) throw new Error('Tax and government deductions are more than the gross pay. Check the numbers.');
+    if (!(gross > 0) && !(n(fd, 'pay_amount') > 0)) throw new Error('Enter your gross pay, or your take-home pay.');
+    await upd('settings', ctx.userId, { gross_pay: gross, deduct_first: d1, deduct_second: d2, pay_amount: n(fd, 'pay_amount') || 0,
+      pay_days: [...new Set(pd)].sort((a, b) => a - b), weekend_rule: fd.get('weekend_rule'),
       daily_budget: n(fd, 'daily_budget') || 0, family_limit: n(fd, 'family_limit') || 0, buffer_goal: n(fd, 'buffer') || 0,
       target_date: fd.get('target_date') || '2027-12-31', notify_days_before: n(fd, 'notify_days_before') ?? 1, onboarded: true }, 'user_id');
     if (em) await upd('goals', em.id, { target_amount: n(fd, 'buffer') || 0 });
@@ -398,6 +510,18 @@ export function payForm() {
     if (df) await upd('goals', df.id, { target_date: fd.get('target_date') || '2027-12-31' });
     await ctx.reload(); toast('Saved');
   });
+  const calc = () => {
+    const fd = new FormData(form);
+    const set = { ...s0, gross_pay: n(fd, 'gross_pay') || 0, deduct_first: n(fd, 'deduct_first') || 0, deduct_second: n(fd, 'deduct_second') || 0, pay_amount: n(fd, 'pay_amount') || 0 };
+    if (!(set.gross_pay > 0)) { form.querySelector('#pay-calc').innerHTML = ''; return; }
+    const y = new Date().getFullYear(), m = new Date().getMonth();
+    const rows = [P.dateIn(y, m, days[0] ?? 15), P.dateIn(y, m, days[1] ?? 31)].slice(0, days.length).map((d, i) => {
+      const sal = P.salaryFor(set, ctx.st.data.debts, d);
+      return `<span>${i ? '2nd' : '1st'} payday: ${money(sal.before)} before loans${sal.loanTotal ? ` − ${money(sal.loanTotal)} loans` : ''} = <b>${money(sal.takeHome)} take-home</b></span>`;
+    });
+    form.querySelector('#pay-calc').innerHTML = rows.join('');
+  };
+  form.addEventListener('input', calc); calc();
 }
 
 export function goalForm(id) {
@@ -409,9 +533,13 @@ export function goalForm(id) {
   });
 }
 
+const WALLET_PRESETS = [['BPI', 'bank'], ['BDO', 'bank'], ['Metrobank', 'bank'], ['UnionBank', 'bank'], ['Landbank', 'bank'], ['Security Bank', 'bank'],
+  ['GoTyme', 'bank'], ['SeaBank', 'bank'], ['GCash', 'ewallet'], ['Maya', 'ewallet'], ['ShopeePay', 'ewallet'], ['Cash', 'cash']];
 export function walletForm(id) {
-  const w = ctx.st.data.wallets.find((x) => x.id === id) || { kind: 'ewallet', balance: 0 };
-  openModal(id ? 'Edit wallet' : 'New wallet', `
+  const w = ctx.st.data.wallets.find((x) => x.id === id) || { kind: 'bank', balance: 0 };
+  const form = openModal(id ? 'Edit bank or wallet' : 'Add a bank or e-wallet', `
+    ${id ? '' : `<div class="chips">${WALLET_PRESETS.filter(([nm]) => !ctx.st.data.wallets.some((x) => x.name.toLowerCase() === nm.toLowerCase()))
+      .map(([nm, k]) => `<button type="button" class="chip-btn" data-w="${esc(nm)}" data-k="${k}">${esc(nm)}</button>`).join('')}</div>`}
     <div class="two">${field('Name', text('name', w.name || '', 'required placeholder="GCash"'))}${field('Type', select('kind', [['cash', 'Cash'], ['ewallet', 'E-wallet'], ['bank', 'Bank'], ['other', 'Other']], w.kind))}</div>
     ${field('Current balance', num('balance', w.balance, 'min=""'), 'Set it to what the app shows. Payments and expenses update it after that.')}
     ${id ? toggle('archived', 'Hide this wallet', w.archived) : ''}`, async (fd) => {
@@ -420,6 +548,108 @@ export function walletForm(id) {
     if (id) await upd('wallets', id, row); else await ins('wallets', row);
     await ctx.reload(); toast('Saved');
   });
+  form.querySelectorAll('[data-w]').forEach((b) => (b.onclick = () => {
+    form.querySelector('[name=name]').value = b.dataset.w; form.querySelector('[name=kind]').value = b.dataset.k;
+    form.querySelectorAll('[data-w]').forEach((o) => o.classList.toggle('on', o === b));
+  }));
+}
+
+// ---------- Banks and e-wallets ----------
+export function walletsModal() {
+  const ws = ctx.st.data.wallets.filter((w) => !w.archived);
+  const total = ws.reduce((a, w) => a + Number(w.balance), 0);
+  const ic = { bank: 'bank', ewallet: 'phone', cash: 'cash', other: 'wallet' };
+  const form = openModal('Banks and e-wallets', `
+    <p class="muted">${money(total)} in total. Payments, salary and expenses update these balances.</p>
+    <ul class="pick-list">${ws.map((w) => `<li><button type="button" data-ew="${esc(w.id)}">${icon(ic[w.kind] || 'wallet', 20)}
+      <span class="grow"><b>${esc(w.name)}</b><small>${esc({ bank: 'Bank', ewallet: 'E-wallet', cash: 'Cash', other: 'Other' }[w.kind])}</small></span><b>${money(w.balance)}</b></button></li>`).join('')}</ul>
+    <div class="row-actions"><button type="button" class="btn primary sm" data-add>${icon('plus', 16)} Add bank or e-wallet</button>
+      ${ws.length > 1 ? `<button type="button" class="btn sm" data-move>${icon('swap', 16)} Move money</button>` : ''}</div>`, null);
+  form.querySelectorAll('[data-ew]').forEach((b) => (b.onclick = () => walletForm(b.dataset.ew)));
+  form.querySelector('[data-add]').onclick = () => walletForm();
+  form.querySelector('[data-move]')?.addEventListener('click', () => transferForm());
+}
+
+export function transferForm() {
+  const ws = ctx.st.data.wallets.filter((w) => !w.archived);
+  const opts = ws.map((w) => [w.id, `${w.name} (${money(w.balance)})`]);
+  openModal('Move money', `
+    <div class="two">${field('From', select('from', opts, ws.find((w) => w.kind === 'bank')?.id || ws[0]?.id))}${field('To', select('to', opts, ws.find((w) => w.kind === 'ewallet')?.id || ws[1]?.id))}</div>
+    ${field('Amount', num('amount', '', 'required class="big-input" placeholder="0"'))}
+    ${field('Fee (optional)', num('fee', ''), 'Bank transfer fee, logged as an expense')}`, async (fd) => {
+    const amt = n(fd, 'amount'), fee = n(fd, 'fee') || 0, from = fd.get('from'), to = fd.get('to');
+    if (from === to) throw new Error('Pick two different accounts.');
+    if (!(amt > 0)) throw new Error('Enter the amount to move.');
+    const a = ws.find((w) => w.id === from), b = ws.find((w) => w.id === to);
+    await upd('wallets', from, { balance: Math.round((Number(a.balance) - amt) * 100) / 100 });
+    await upd('wallets', to, { balance: Math.round((Number(b.balance) + amt) * 100) / 100 });
+    if (fee > 0) await ins('transactions', { kind: 'expense', category: 'fees', amount: fee, wallet_id: from, note: `Transfer fee to ${b.name}` });
+    await ctx.reload(); toast(`Moved ${money(amt)} to ${b.name}`);
+  }, { submitLabel: 'Move' });
+}
+
+// ---------- Pay a debt or bill ----------
+export function payPicker() {
+  const st = ctx.st;
+  const debts = [...st.active].sort(P.byPriority);
+  const bills = st.data.bills.filter((b) => b.active);
+  const row = (k, x, title, note, amt) => `<li><button type="button" data-k="${k}" data-id="${esc(x.id)}" data-amt="${amt}"><span class="grow"><b>${esc(title)}</b><small>${note}</small></span><b>${money(amt)}</b></button></li>`;
+  const form = openModal('Pay a debt or bill', `
+    ${debts.filter((d) => !P.isSalary(d)).length ? `<p class="lbl">Debts</p><ul class="pick-list">${debts.filter((d) => !P.isSalary(d)).map((d) => row('debt', d, d.title, `${money(d.balance)} left${d.due_day ? ` · due ${P.nextDue(d.due_day, st.today).toLocaleDateString('en-PH', { month: 'short', day: 'numeric' })}` : ''}`, P.minPayment(d))).join('')}</ul>` : ''}
+    ${bills.length ? `<p class="lbl">Bills</p><ul class="pick-list">${bills.map((b) => row('bill', b, b.title, `due ${P.nextDue(b.due_day, st.today).toLocaleDateString('en-PH', { month: 'short', day: 'numeric' })}`, P.billAmount(b, st.data.txs))).join('')}</ul>` : ''}
+    ${debts.filter(P.isSalary).length ? `<p class="lbl">Extra on a salary loan</p><ul class="pick-list">${debts.filter(P.isSalary).map((d) => row('debt', d, d.title, 'Payroll pays it every payday. Only for paying extra.', 0)).join('')}</ul>` : ''}
+    ${!debts.length && !bills.length ? '<p class="muted">No debts or bills yet.</p>' : ''}`, null);
+  form.querySelectorAll('[data-k]').forEach((b) => (b.onclick = () => (b.dataset.k === 'bill' ? payBillForm(b.dataset.id, Number(b.dataset.amt) || null) : payDebtForm(b.dataset.id, Number(b.dataset.amt) || null))));
+}
+
+// ---------- Payslips (numbers only) ----------
+export function payslipForm(id) {
+  const st = ctx.st;
+  const loansNow = st.data.debts.filter((d) => d.status === 'active' && P.isSalary(d)).reduce((a, d) => a + Math.min(Number(d.per_cutoff), Number(d.balance)), 0);
+  const x = st.data.payslips.find((p) => p.id === id) || { pay_date: P.ymd(st.period.start), kind: 'regular', loans: Math.round(loansNow * 100) / 100 };
+  const form = openModal(id ? 'Edit payslip' : 'Add a payslip', `
+    <div class="two">${field('Pay date', dateInput('pay_date', x.pay_date))}<div class="field"><span class="lbl">Kind</span>${chips('pkind', [['regular', 'Regular'], ['bonus', '13th month / bonus']], x.kind)}</div></div>
+    ${field('Gross pay', num('gross', x.gross ?? '', 'required'), 'Includes allowances')}
+    <div class="two">${field('Tax + government', num('tax_gov', x.tax_gov ?? ''), 'Withholding tax, SSS, PhilHealth, Pag-IBIG, provident')}
+      ${field('Late, undertime, absences', num('late', x.late ?? ''))}</div>
+    <div class="two">${field('Loans taken', num('loans', x.loans ?? ''), 'Tendo Pay, Uploan, other salary loans')}${field('Other deductions', num('other', x.other ?? ''))}</div>
+    ${field('Net pay', num('net', x.net ?? ''), 'Leave empty to work it out')}
+    <p class="calc" id="ps-calc"></p>
+    ${field('Note (optional)', text('note', x.note || '', 'maxlength="200"'))}
+    <p class="hint">Only these numbers are saved. The payslip file itself is never uploaded.</p>`, async (fd) => {
+    const row = { pay_date: fd.get('pay_date'), kind: fd.get('pkind') || 'regular', gross: n(fd, 'gross') || 0, tax_gov: n(fd, 'tax_gov') || 0, late: n(fd, 'late') || 0,
+      loans: n(fd, 'loans') || 0, other: n(fd, 'other') || 0, note: s(fd, 'note') };
+    if (!row.pay_date) throw new Error('Enter the pay date.');
+    if (!(row.gross > 0)) throw new Error('Enter the gross pay.');
+    row.net = n(fd, 'net') ?? Math.round((row.gross - row.tax_gov - row.late - row.loans - row.other) * 100) / 100;
+    if (id) await upd('payslips', id, row); else await ins('payslips', row);
+    await ctx.reload(); toast(id ? 'Payslip saved' : 'Payslip added');
+  }, id ? { danger: { label: 'Delete', run: async () => { await del('payslips', id); await ctx.reload(); toast('Payslip deleted'); } } } : {});
+  const calc = () => {
+    const fd = new FormData(form);
+    const g = n(fd, 'gross') || 0;
+    const net = Math.round((g - (n(fd, 'tax_gov') || 0) - (n(fd, 'late') || 0) - (n(fd, 'loans') || 0) - (n(fd, 'other') || 0)) * 100) / 100;
+    const typed = n(fd, 'net');
+    form.querySelector('#ps-calc').innerHTML = !g ? '' : typed != null && Math.abs(typed - net) > 1
+      ? `<span class="bad-t">The numbers add up to ${money(net)}, not ${money(typed)}. Check each one.</span>`
+      : `<span>Net pay ${money(typed ?? net)}${(n(fd, 'loans') || 0) > 0 ? ` · loans took <b>${Math.round((n(fd, 'loans') / g) * 100)}%</b> of the gross` : ''}</span>`;
+  };
+  form.addEventListener('input', calc); calc();
+}
+
+export function usePayslipAverages() {
+  const st = ctx.st;
+  const a = P.payslipAverages(st.data.payslips, st.settings);
+  if (!a) return toast('Add a few payslips first.');
+  openModal('Use your payslips for your pay', `
+    <p>From your last ${a.count} payslips:</p>
+    <ul class="ledger"><li><span>Gross pay each payday</span><b>${money(a.gross)}</b></li>
+      <li><span>Tax + government, 1st payday</span><b>${money(a.deduct[0])}</b></li>
+      <li><span>Tax + government, 2nd payday</span><b>${money(a.deduct[1])}</b></li></ul>
+    <p class="hint">Late and undertime are counted in, so the plan uses what you really received.</p>`, async () => {
+    await upd('settings', ctx.userId, { gross_pay: a.gross, deduct_first: a.deduct[0], deduct_second: a.deduct[1], onboarded: true }, 'user_id');
+    await ctx.reload(); toast('Pay updated from your payslips');
+  }, { submitLabel: 'Use these' });
 }
 
 export function payeeForm(id) {

@@ -1,5 +1,17 @@
 // Screens. Each returns HTML; every value from the database goes through esc().
 import { esc, peso, money, shortDate, longDate, monthYear, pct, icon } from './ui.js';
+
+let ringN = 0;
+// Progress ring (SVG): works on any background.
+export function ring(p, top, bottom, size = 100) {
+  const id = `rg${++ringN}`, c = 2 * Math.PI * 42;
+  return `<svg class="ringsvg" viewBox="0 0 100 100" width="${size}" height="${size}" role="img" aria-label="${esc(top)} ${esc(bottom)}">
+    <defs><linearGradient id="${id}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#34e3a4"/><stop offset=".55" stop-color="#5cc8ff"/><stop offset="1" stop-color="#b3a8ff"/></linearGradient></defs>
+    <circle class="bg" cx="50" cy="50" r="42" fill="none" stroke-width="10"/>
+    <circle cx="50" cy="50" r="42" fill="none" stroke="url(#${id})" stroke-width="10" stroke-linecap="round" stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${(c * (1 - Math.max(0, Math.min(100, p)) / 100)).toFixed(1)}" transform="rotate(-90 50 50)"/>
+    <text x="50" y="50" text-anchor="middle" font-size="20" font-weight="800">${esc(top)}</text>
+    <text x="50" y="66" text-anchor="middle" font-size="9" opacity=".8">${esc(bottom)}</text></svg>`;
+}
 import * as P from './plan.js';
 
 const PRI_LABEL = { critical: 'Critical', high: 'High', normal: 'Normal', low: 'Low' };
@@ -79,7 +91,7 @@ function targetChip(st) {
 function setupCard(st) {
   const s = st.data.settings;
   const steps = [
-    { done: s?.onboarded && Number(s.pay_amount) > 0, label: 'Set your pay and daily budget', action: 'edit-pay' },
+    { done: s?.onboarded && (Number(s.pay_amount) > 0 || Number(s.gross_pay) > 0), label: 'Set your pay and daily budget', action: 'edit-pay' },
     { done: st.data.debts.length > 0, label: 'Add your debts (who you owe)', action: 'add-debt' },
     { done: st.data.bills.length > 0, label: 'Add your bills', action: 'add-bill' },
     { done: st.data.txs.length > 0, label: 'Log your first expense', action: 'add-tx' },
@@ -91,6 +103,28 @@ function setupCard(st) {
 }
 
 // ---------- Dashboard ----------
+// This payday's lines with what has been paid on each so far.
+export function cutoffLines(st) {
+  const d = st.data;
+  const paidFor = (l) => {
+    if (l.kind === 'bill') return sumBy(d.txs.filter((t) => t.bill_id === l.ref && inRange(t.occurred_on, st.period.start, st.period.next)), (t) => t.amount);
+    if (l.kind === 'debt' || l.kind === 'extra') return sumBy(d.payments.filter((p) => p.debt_id === l.ref && !p.auto && inRange(p.paid_on, st.period.start, st.period.next)), (p) => p.amount);
+    if (l.kind === 'daily') return st.periodSpent;
+    if (l.kind === 'family') return sumBy(d.txs.filter((t) => t.kind === 'family_out' && inRange(t.occurred_on, st.period.start, st.period.next)), (t) => t.amount);
+    return 0;
+  };
+  // Debt lines: the minimum and the extra for the same debt share payments.
+  const debtPaid = {};
+  return st.payday.lines.map((l) => {
+    let paid = paidFor(l);
+    if (l.kind === 'debt' || l.kind === 'extra') { const used = debtPaid[l.ref] || 0; paid = Math.max(0, paid - used); debtPaid[l.ref] = used + Math.min(paid, l.amount); }
+    return { ...l, paid: Math.min(paid, l.kind === 'daily' || l.kind === 'family' ? paid : l.amount) };
+  });
+}
+
+const greeting = (h) => (h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening');
+const W_IC = { bank: ['bank', 'g-sky'], ewallet: ['phone', 'g-mint'], cash: ['cash', 'g-amber'], other: ['wallet', 'g-violet'] };
+
 export function dashboard(st) {
   const d = st.data;
   const now = st.today;
@@ -110,37 +144,45 @@ export function dashboard(st) {
   const recent = d.debts.filter((x) => x.status === 'paid' && x.paid_at && P.dayDiff(P.parseYmd(x.paid_at), now) <= 45);
   const streak = P.streak(d.txs, now);
   const spentPct = pct(st.periodSpent, st.allowance);
+  const done = pct(orig - left, orig);
 
   return `
-  <section class="hero band">
-    <div class="hero-main">
+  <div class="greet"><b>${greeting(new Date().getHours())}</b><span class="muted">${esc(now.toLocaleDateString('en-PH', { weekday: 'short', month: 'short', day: 'numeric' }))}</span></div>
+  <section class="band hero2">
+    ${ring(done, `${done}%`, 'paid off')}
+    <div class="hero-txt">
       <p class="eyebrow">Debt left</p>
       <p class="big">${peso(left)}</p>
+      <p class="sub">${esc(freeLine(st))} ${targetChip(st)}</p>
       <p class="sub">${paidThisMonth ? `↓ ${peso(paidThisMonth)} paid this month` : 'No payments yet this month'}${st.holdDebt ? ` · ${peso(st.holdDebt)} on hold` : ''}</p>
-      <div class="hero-bar">${bar(orig - left, orig, 'light')}<span>${pct(orig - left, orig)}% destroyed</span></div>
     </div>
-    <div class="hero-side">
-      <p class="eyebrow">Mission</p>
-      <p class="mid">${esc(freeLine(st))}</p>
-      <p class="sub">Target ${longDate(st.settings.target_date)} ${targetChip(st)}</p>
-      ${st.picture.shortfall ? `<p class="gap-note">Income is short ${peso(st.picture.shortfall)} a month. The plan shows how to cover it.</p>` : ''}
-      <button class="btn on-dark" data-nav="plan">Open this payday's plan</button>
-    </div>
+    ${st.picture.shortfall ? `<p class="gap-note">Income is short ${peso(st.picture.shortfall)} a month. The plan shows how to cover it.</p>` : ''}
+    <div class="actions"><button class="btn on-dark sm" data-nav="plan">Open this payday's plan</button></div>
   </section>
+  <nav class="quick" aria-label="Quick actions">
+    <button data-action="add-income"><span class="qi g-mint">${icon('income', 26)}</span>Income</button>
+    <button data-action="add-tx"><span class="qi g-rose">${icon('minus', 26)}</span>Expense</button>
+    <button data-action="pay-picker"><span class="qi g-violet">${icon('check', 26)}</span>Pay debt</button>
+    <button data-action="wallets"><span class="qi g-sky">${icon('bank', 24)}</span>Bank</button>
+  </nav>
   <div class="grid">
     ${setupCard(st)}
-    ${st.suggestions.gap || st.nextPayday.shortfall || st.picture.shortfall ? suggestionsCard(st, true) : ''}
-    ${recent.length && st.onHold.length ? resumeCard(st, recent[0]) : ''}
-    ${d.debts.length ? `<section class="card span-2 chart-card">
-      <header class="card-head"><h2>Total debt over time</h2><span class="muted">solid: actual · dotted: plan</span></header>
-      <svg id="debt-chart" class="chart" role="img" aria-label="Total debt over time"></svg>
-    </section>` : ''}
+    ${salaryCard(st)}
     <section class="card">
-      <header class="card-head"><h2>This pay period</h2><span class="muted">${shortDate(st.period.start)} – ${shortDate(st.period.end)}</span></header>
-      <p class="kpi">${peso(st.todayAllowance)}<small> you can spend today</small></p>
+      <header class="card-head"><h2>Where your money is</h2><b>${peso(sumBy(d.wallets.filter((w) => !w.archived), (w) => w.balance))}</b></header>
+      <div class="wallets">${d.wallets.filter((w) => !w.archived).map((w) => { const [ic, g] = W_IC[w.kind] || W_IC.other; return `<button class="wt" data-action="edit-wallet" data-id="${esc(w.id)}">
+        <span class="wic ${g}">${icon(ic, 16)}</span><small>${esc(w.name)}</small><b>${money(w.balance)}</b></button>`; }).join('')}
+        <button class="wt add" data-action="add-wallet">${icon('plus', 20)}Add bank</button></div>
+    </section>
+    ${st.suggestions.gap || st.nextPayday.shortfall || st.picture.shortfall ? suggestionsCard(st, true) : ''}
+    ${loansCard(st)}
+    ${recent.length && st.onHold.length ? resumeCard(st, recent[0]) : ''}
+    <section class="card">
+      <header class="card-head"><h2>This cutoff</h2><span class="muted">${shortDate(st.period.start)} – ${shortDate(st.period.end)}</span></header>
+      ${cutoffBars(st)}
+      <p class="kpi" style="margin-top:14px">${peso(st.todayAllowance)}<small> you can spend today</small></p>
       ${bar(st.periodSpent, st.allowance, spentPct > 100 ? 'over' : spentPct > 85 ? 'warn' : '')}
       <p class="muted">Spent ${peso(st.periodSpent)} of ${peso(st.allowance)} · ${st.period.daysLeft} day${st.period.daysLeft === 1 ? '' : 's'} to payday</p>
-      <button class="btn block" data-action="add-tx">${icon('plus', 18)} Log an expense</button>
     </section>
     <section class="card">
       <header class="card-head"><h2>Next 7 days</h2><button class="link" data-nav="plan">Plan</button></header>
@@ -148,6 +190,10 @@ export function dashboard(st) {
         <span class="date">${shortDate(w.due)}</span><span class="grow">${esc(w.label)}</span>${priChip(w.priority)}<b>${money(w.amount)}</b></li>`).join('')}</ul>`
         : '<p class="muted">Nothing due in the next 7 days.</p>'}
     </section>
+    ${d.debts.length ? `<section class="card span-2 chart-card">
+      <header class="card-head"><h2>Total debt over time</h2><span class="muted">solid: actual · dotted: plan</span></header>
+      <svg id="debt-chart" class="chart" role="img" aria-label="Total debt over time"></svg>
+    </section>` : ''}
     <section class="card">
       <header class="card-head"><h2>Spending this month</h2><button class="link" data-nav="spending">All</button></header>
       ${cats.length ? `<ul class="bars">${cats.map(([c, v]) => `<li><span class="lbl">${esc(c === 'family' ? 'Family' : catName(c))}</span>
@@ -166,10 +212,54 @@ export function dashboard(st) {
       <div><p class="eyebrow">Family this month</p><p class="mid">${peso(famIn)} in · ${peso(famOut)} out</p>
         ${st.settings.family_limit > 0 ? `<p class="muted">Limit ${peso(st.settings.family_limit)} · ${peso(Math.max(0, st.settings.family_limit - famOut))} left to give</p>` : ''}</div>
       <div><p class="eyebrow">Logging streak</p><p class="mid">${streak} day${streak === 1 ? '' : 's'}</p></div>
-      <div><p class="eyebrow">Wallets</p><p class="mid">${peso(sumBy(d.wallets.filter((w) => !w.archived), (w) => w.balance))}</p>
-        <p class="muted">${d.wallets.filter((w) => !w.archived).map((w) => `${esc(w.name)} ${money(w.balance)}`).join(' · ')}</p></div>
     </section>
   </div>`;
+}
+
+// Next salary: when, how much really comes home, and what payroll takes first.
+function salaryCard(st) {
+  const s = st.settings;
+  if (!(Number(s.gross_pay) > 0 || Number(s.pay_amount) > 0)) return '';
+  const recorded = st.data.paydays.some((p) => p.pay_date === P.ymd(st.period.start));
+  const todayIsPay = P.ymd(st.period.start) === P.ymd(st.today);
+  const date = recorded || !todayIsPay ? st.period.next : st.period.start;
+  const sal = recorded || !todayIsPay ? P.salaryFor(s, st.data.debts, st.period.next) : st.payday.salary;
+  const bank = st.data.wallets.find((w) => w.kind === 'bank' && !w.archived);
+  const unrecorded = !recorded && P.dayDiff(st.period.start, st.today) <= 5;
+  return `<section class="card">
+    <header class="card-head"><h2>${unrecorded ? 'Salary this payday' : 'Next salary'}</h2><button class="link" data-action="edit-pay">Edit pay</button></header>
+    <div class="payday-row"><div class="dbox">${unrecorded ? st.period.start.getDate() : date.getDate()}<small>${esc((unrecorded ? st.period.start : date).toLocaleDateString('en-PH', { month: 'short' }).toUpperCase())}</small></div>
+      <div class="t"><b>${money(unrecorded ? st.payday.salary.takeHome : sal.takeHome)}</b><span>take-home${bank ? ` · goes to ${esc(bank.name)}` : ''}${unrecorded ? '' : ` · in ${P.dayDiff(st.today, date)} day${P.dayDiff(st.today, date) === 1 ? '' : 's'}`}</span></div>
+      ${unrecorded ? '<button class="btn primary sm" data-action="receive-pay">I got paid</button>' : ''}</div>
+    ${(unrecorded ? st.payday.salary : sal).loans.length || sal.mode === 'gross' ? deductList(unrecorded ? st.payday.salary : sal) : ''}
+  </section>`;
+}
+function deductList(sal) {
+  return `<div class="deduct">${sal.mode === 'gross' ? `<div><span>Gross pay</span><b>${money(sal.gross)}</b></div><div><span>Tax and government</span><span>− ${money(sal.gov)}</span></div>` : ''}
+    ${sal.loans.map((l) => `<div><span>${esc(l.label)} <small class="muted">from salary</small></span><span>− ${money(l.amount)}</span></div>`).join('')}
+    <div class="tot"><span>Take-home</span><span>${money(sal.takeHome)}</span></div></div>`;
+}
+
+// When salary loans end and take-home goes up.
+function loansCard(st) {
+  const ends = P.salaryLoanEnds(st.data.debts, st.settings, st.today);
+  if (!ends.length) return '';
+  let up = 0;
+  const base = P.salaryFor(st.settings, st.data.debts, st.period.next).takeHome;
+  return `<section class="card">
+    <header class="card-head"><h2>Taken from your salary</h2><span class="muted">${money(ends.reduce((a, e) => a + e.perCutoff, 0))} each payday</span></header>
+    <ul class="loans">${ends.map((e) => { up += e.perCutoff; return `<li class="${e.left <= 3 ? 'soon' : ''}"><b>${esc(e.title)}</b><span class="up">+${money(e.perCutoff)}</span>
+      <small>${e.left} payday${e.left === 1 ? '' : 's'} left · last ${e.last ? shortDate(e.last) + ', ' + e.last.getFullYear() : '—'}</small><small style="text-align:right">take-home ~${money(base + up)}</small>
+      ${e.left <= 3 ? `<small style="grid-column:1/-1">Almost done. Not borrowing again gives you ${money(e.perCutoff)} more every payday.</small>` : ''}</li>`; }).join('')}</ul>
+  </section>`;
+}
+
+function cutoffBars(st) {
+  const lines = cutoffLines(st);
+  const g = (kinds) => { const ls = lines.filter((l) => kinds.includes(l.kind)); return [sumBy(ls, (l) => l.paid), sumBy(ls, (l) => l.amount)]; };
+  const rows = [['Bills', g(['bill']), 'c-bill'], ['Debts', g(['debt', 'extra']), 'c-debt'], ['Daily spending', g(['daily']), 'c-daily']].filter(([, [, t]]) => t > 0);
+  if (!rows.length) return '<p class="muted">Nothing planned for this cutoff yet.</p>';
+  return `<ul class="cut">${rows.map(([l, [p, t], c]) => `<li><div>${l} <span>${money(p)} / ${money(t)}</span></div>${bar(p, t, c)}</li>`).join('')}</ul>`;
 }
 
 function resumeCard(st, paid) {
@@ -193,7 +283,7 @@ function upcoming(st, days) {
     if (due <= end) out.push({ due, label: b.title, amount: P.billAmount(b, st.data.txs), priority: b.priority, rank: b.rank });
   }
   for (const d of st.active) {
-    if (!d.due_day || Number(d.balance) <= 0) continue;
+    if (!d.due_day || Number(d.balance) <= 0 || P.isSalary(d)) continue;
     const due = P.nextDue(d.due_day, st.today);
     if (due <= end) out.push({ due, label: d.title, amount: P.minPayment(d), priority: d.priority, rank: d.rank });
   }
@@ -271,7 +361,7 @@ export function tracker(st) {
       <div><p class="eyebrow">Mission: debt-free by ${longDate(st.settings.target_date)}</p>
         <p class="big">${pct(destroyed, orig)}%<small> destroyed</small></p>
         <p class="sub">${peso(destroyed)} down · ${peso(st.totalDebt)} to go ${targetChip(st)}</p></div>
-      <div class="ring" style="--p:${pct(destroyed, orig)}"><span>${d.debts.filter((x) => x.status === 'paid').length}/${d.debts.filter((x) => x.status !== 'on_hold').length}<small>targets down</small></span></div>
+      <div class="mission-ring">${ring(pct(destroyed, orig), `${d.debts.filter((x) => x.status === 'paid').length}/${d.debts.filter((x) => x.status !== 'on_hold').length}`, 'targets down', 132)}</div>
     </div>
   </section>
   <div class="grid">
@@ -376,33 +466,22 @@ export function planView(st) {
   const d = st.data;
   const pd = d.paydays.find((x) => x.pay_date === P.ymd(st.period.start));
   const pp = st.payday;
-  const paidFor = (l) => {
-    if (l.kind === 'bill') return sumBy(d.txs.filter((t) => t.bill_id === l.ref && inRange(t.occurred_on, st.period.start, st.period.next)), (t) => t.amount);
-    if (l.kind === 'debt' || l.kind === 'extra') return sumBy(d.payments.filter((p) => p.debt_id === l.ref && inRange(p.paid_on, st.period.start, st.period.next)), (p) => p.amount);
-    if (l.kind === 'daily') return st.periodSpent;
-    if (l.kind === 'family') return sumBy(d.txs.filter((t) => t.kind === 'family_out' && inRange(t.occurred_on, st.period.start, st.period.next)), (t) => t.amount);
-    return 0;
-  };
-  // Debt lines: the minimum and the extra for the same debt share payments.
-  const debtPaid = {};
-  const lines = pp.lines.map((l) => {
-    let paid = paidFor(l);
-    if (l.kind === 'debt' || l.kind === 'extra') { const used = debtPaid[l.ref] || 0; paid = Math.max(0, paid - used); debtPaid[l.ref] = used + Math.min(paid, l.amount); }
-    return { ...l, paid: Math.min(paid, l.kind === 'daily' || l.kind === 'family' ? paid : l.amount) };
-  });
+  const lines = cutoffLines(st);
   const ch = st.plan.chosen;
   const results = st.plan.results.filter((r) => r.strategy !== 'custom' || d.debts.some((x) => x.pinned || x.rank));
   const maxM = Math.max(1, ...results.map((r) => r.months || 0));
   return `
   <section class="band plan-head">
     <div><p class="eyebrow">Payday ${longDate(st.period.start)} → next ${longDate(st.period.next)}</p>
-      <p class="big">${peso(pp.pay)}<small> to assign</small></p>
+      <p class="big">${peso(pp.pay)}<small> take-home to assign</small></p>
       <p class="sub">${pp.shortfall ? `Short by ${peso(pp.shortfall)}. See what can wait below.` : 'Every peso has a job. ₱0 left unassigned.'}</p></div>
     <div class="plan-cta">${pd ? `<p class="sub">Received ${money(pd.received)} on ${shortDate(pd.pay_date)}</p>`
       : `<button class="btn on-dark" data-action="receive-pay">Record salary received</button>`}</div>
   </section>
   <div class="grid">
     ${suggestionsCard(st)}
+    ${pp.salary.loans.length || pp.salary.mode === 'gross' ? `<section class="card span-2"><header class="card-head"><h2>Your pay this payday</h2><button class="link" data-action="edit-pay">Edit</button></header>
+      ${deductList(pp.salary)}${pp.salary.loans.length ? '<p class="hint" style="margin-top:8px">Loans taken from salary are paid by payroll. They are recorded on their own every payday.</p>' : ''}</section>` : ''}
     <section class="card span-2"><header class="card-head"><h2>Where this payday goes</h2><span class="muted">sorted by priority, then due date</span></header>
       <ul class="alloc">${lines.map((l) => {
         const done = (l.kind === 'bill' || l.kind === 'debt' || l.kind === 'extra') && l.paid >= l.amount - 0.5;
@@ -490,15 +569,17 @@ export function debtsView(st) {
     const rateTxt = { given: `${(r.rate * 100).toFixed(2)}%/mo`, computed: `~${(r.rate * 100).toFixed(1)}%/mo real`, assumed: '~3%/mo (assumed)', unknown: 'interest unknown', none: 'no interest' }[r.source];
     const ml = P.monthsLeft(x);
     const m = st.plan.chosen.payoff[x.id];
+    const salEnd = P.isSalary(x) && x.status === 'active' ? P.salaryLoanEnds([x], st.settings, st.today)[0] : null;
     return `<li class="debt ${x.pinned ? 'pinned' : ''}">
       <div class="d-main"><div class="d-title"><b>${esc(x.title)}</b>${x.pinned ? `<span class="tag">${icon('pin', 14)} first</span>` : ''}${priChip(x.priority)}</div>
-        <small class="muted">${esc(payeeName(st, x.payee_id) || 'No payee')} · ${{ installment: 'Installment', revolving: 'Credit card', personal: 'Personal' }[x.kind]} · ${esc(rateTxt)}${x.due_day ? ` · due ${x.due_day}${['st', 'nd', 'rd'][((x.due_day + 90) % 100 - 10) % 10 - 1] || 'th'}` : ''}</small>
+        <small class="muted">${esc(payeeName(st, x.payee_id) || 'No payee')} · ${P.isSalary(x) ? 'Taken from salary' : { installment: 'Installment', revolving: 'Credit card', personal: 'Personal' }[x.kind]} · ${esc(rateTxt)}${x.due_day && !P.isSalary(x) ? ` · due ${x.due_day}${['st', 'nd', 'rd'][((x.due_day + 90) % 100 - 10) % 10 - 1] || 'th'}` : ''}</small>
+        ${salEnd ? `<small class="muted">${money(x.per_cutoff)} each payday · ${salEnd.left} left · last ${salEnd.last ? shortDate(salEnd.last) + ', ' + salEnd.last.getFullYear() : '—'}</small>` : ''}
         ${x.deferred_until && P.parseYmd(x.deferred_until) > st.today ? `<small class="muted">Payment moved to ${shortDate(x.deferred_until)}</small>` : ''}
         ${x.status === 'on_hold' ? `<small class="muted">On hold${x.hold_reason ? `: ${esc(x.hold_reason)}` : ''}${x.review_on ? ` · look again ${shortDate(x.review_on)}` : x.review_rule === 'after_active' ? ' · after the active debts' : ''}</small>` : ''}
         ${bar((Number(x.original_amount) || Number(x.balance)) - Number(x.balance), Number(x.original_amount) || Number(x.balance))}</div>
-      <div class="d-nums"><b>${money(x.balance)}</b><small>${x.status === 'paid' ? `paid ${shortDate(x.paid_at)}` : Number(x.monthly_payment) ? `${money(x.monthly_payment)}/mo${ml && x.kind === 'installment' ? ` × ${ml}` : ''}` : ''}</small>
+      <div class="d-nums"><b>${money(x.balance)}</b><small>${x.status === 'paid' ? `paid ${shortDate(x.paid_at)}` : Number(x.monthly_payment) ? `${money(x.monthly_payment)}/mo${ml && x.kind === 'installment' && !P.isSalary(x) ? ` × ${ml}` : ''}` : ''}</small>
         ${m && x.status === 'active' ? `<small>done ${monthYear(new Date(st.today.getFullYear(), st.today.getMonth() + m, 1))}</small>` : ''}</div>
-      <div class="d-act">${x.status === 'active' ? `<button class="btn sm primary" data-action="pay-debt" data-id="${esc(x.id)}">Pay</button>` : ''}
+      <div class="d-act">${x.status === 'active' ? `<button class="btn sm ${P.isSalary(x) ? '' : 'primary'}" data-action="pay-debt" data-id="${esc(x.id)}">${P.isSalary(x) ? 'Pay extra' : 'Pay'}</button>` : ''}
         ${x.status === 'active' ? `<button class="icon-btn" data-action="rank-up" data-id="${esc(x.id)}" aria-label="Move up">${icon('up', 18)}</button>
           <button class="icon-btn" data-action="rank-down" data-id="${esc(x.id)}" aria-label="Move down">${icon('down', 18)}</button>
           <button class="icon-btn ${x.pinned ? 'on' : ''}" data-action="pin-debt" data-id="${esc(x.id)}" aria-label="${x.pinned ? 'Unpin' : 'Pay this first'}" title="${x.pinned ? 'Unpin' : 'Pay this first'}">${icon('pin', 18)}</button>
@@ -586,7 +667,9 @@ export function settingsView(st, email) {
     <button class="btn" data-action="sign-out">${icon('out', 18)} Sign out</button></header>
   <div class="grid">
     <section class="card"><header class="card-head"><h2>Pay</h2><button class="link" data-action="edit-pay">Edit</button></header>
-      <ul class="ledger"><li><span>Each payday</span><b>${money(s.pay_amount)}</b></li>
+      <ul class="ledger">${Number(s.gross_pay) > 0 ? `<li><span>Gross each payday</span><b>${money(s.gross_pay)}</b></li>
+      <li><span>Tax + government</span><b>${money(s.deduct_first)} / ${money(s.deduct_second)}</b></li>
+      <li><span>Take-home next payday</span><b>${money(P.salaryFor(s, d.debts, st.period.next).takeHome)}</b></li>` : `<li><span>Take-home each payday</span><b>${money(s.pay_amount)}</b></li>`}
       <li><span>Paydays</span><b>${(s.pay_days || []).map((x) => (x >= 31 ? 'end of month' : x)).join(' and ')}</b></li>
       <li><span>On a weekend</span><b>${{ before: 'Friday before', after: 'Monday after', none: 'same day' }[s.weekend_rule]}</b></li></ul></section>
     <section class="card"><header class="card-head"><h2>Budget and goals</h2><button class="link" data-action="edit-pay">Edit</button></header>
@@ -599,7 +682,7 @@ export function settingsView(st, email) {
       <ul class="ledger"><li><span>Remind me</span><b>${s.notify_days_before} day${s.notify_days_before == 1 ? '' : 's'} before due</b></li>
       <li><span>On this device</span><b>${{ granted: 'On', denied: 'Blocked', default: 'Off', unsupported: 'Not supported' }[perm]}</b></li></ul>
       ${perm === 'default' ? '<button class="btn sm primary" data-action="enable-notify">Turn on device notifications</button>' : ''}</section>
-    <section class="card"><header class="card-head"><h2>Wallets</h2><button class="link" data-action="add-wallet">Add</button></header>
+    <section class="card"><header class="card-head"><h2>Banks and e-wallets</h2><button class="link" data-action="add-wallet">Add</button></header>
       <ul class="list">${d.wallets.map((w) => `<li class="${w.archived ? 'muted' : ''}">${icon('wallet', 18)}<span class="grow">${esc(w.name)}${w.archived ? ' (hidden)' : ''}</span><b>${money(w.balance)}</b>
         <button class="icon-btn" data-action="edit-wallet" data-id="${esc(w.id)}" aria-label="Edit ${esc(w.name)}">${icon('edit', 18)}</button></li>`).join('')}</ul></section>
     <section class="card"><header class="card-head"><h2>Who you pay</h2><span class="muted">${d.payees.length}</span></header>
@@ -608,6 +691,38 @@ export function settingsView(st, email) {
     <section class="card"><header class="card-head"><h2>Change history</h2><button class="link" data-action="load-audit">Show</button></header>
       <div id="audit"><p class="muted">Every add, edit and delete is recorded.</p></div></section>
   </div>`;
+}
+
+// ---------- Payslips ----------
+export function payslipsView(st) {
+  const ps = st.data.payslips;
+  const years = [...new Set(ps.map((p) => p.pay_date.slice(0, 4)))].sort().reverse();
+  const avg = P.payslipAverages(ps, st.settings);
+  const sum = (arr, k) => sumBy(arr, (p) => p[k]);
+  const yearCard = (y) => {
+    const rows = ps.filter((p) => p.pay_date.startsWith(y));
+    const reg = rows.filter((p) => p.kind !== 'bonus');
+    const gross = sum(rows, 'gross'), loans = sum(rows, 'loans');
+    return `<section class="card span-2"><header class="card-head"><h2>${y}</h2><span class="muted">${reg.length} payslip${reg.length === 1 ? '' : 's'}${rows.length > reg.length ? ` + ${rows.length - reg.length} bonus` : ''}</span></header>
+      <div class="year"><div><small>Gross</small><b>${peso(gross)}</b></div><div><small>Tax + government</small><b>${peso(sum(rows, 'tax_gov'))}</b></div>
+        <div class="${loans > 0 ? 'hot' : ''}"><small>Loans taken from pay</small><b>${peso(loans)}</b><small>${gross ? `${Math.round((loans / gross) * 100)}% of gross` : ''}</small></div>
+        <div><small>Late, undertime, absences</small><b>${peso(sum(rows, 'late'))}</b></div><div><small>Net you received</small><b>${peso(sum(rows, 'net'))}</b></div></div>
+      <ul class="list" style="margin-top:12px">${rows.map((p) => `<li><span class="date">${shortDate(p.pay_date)}</span>
+        <span class="grow">${p.kind === 'bonus' ? '<b>13th month / bonus</b> · ' : ''}gross ${money(p.gross)}${Number(p.loans) ? ` · loans ${money(p.loans)}` : ''}</span><b>${money(p.net)}</b>
+        <button class="icon-btn" data-action="edit-payslip" data-id="${esc(p.id)}" aria-label="Edit payslip">${icon('edit', 18)}</button></li>`).join('')}</ul></section>`;
+  };
+  return `
+  <header class="page-head"><div><h1>Payslips</h1><p class="muted">Numbers only. Payslip files are never uploaded.</p></div>
+    <button class="btn primary" data-action="add-payslip">${icon('plus', 18)} Add payslip</button></header>
+  ${!ps.length ? emptyState('No payslips yet', 'Log gross pay, tax and government, loans and net from each payslip. The app learns your real pay per cutoff and shows a yearly summary.', '<button class="btn primary" data-action="add-payslip">Add your first payslip</button>') : `
+  <div class="grid">
+    ${avg ? `<section class="card span-2"><header class="card-head"><h2>Your real pay per cutoff</h2><span class="muted">last ${avg.count} payslips</span></header>
+      <ul class="ledger"><li><span>Gross pay</span><b>${money(avg.gross)}</b></li>
+        <li><span>1st payday, before loans</span><b>${money(avg.before[0])}</b></li><li><span>2nd payday, before loans</span><b>${money(avg.before[1])}</b></li></ul>
+      ${Math.abs(avg.gross - Number(st.settings.gross_pay)) > 1 || Math.abs(avg.deduct[0] - Number(st.settings.deduct_first)) > 1 || Math.abs(avg.deduct[1] - Number(st.settings.deduct_second)) > 1
+        ? '<button class="btn primary sm" style="margin-top:12px" data-action="use-payslips">Use these for my pay</button>' : '<p class="muted" style="margin-top:8px">Your pay setup already matches.</p>'}</section>` : ''}
+    ${years.map(yearCard).join('')}
+  </div>`}`;
 }
 
 // ---------- Notifications panel ----------

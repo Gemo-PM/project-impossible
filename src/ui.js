@@ -40,9 +40,26 @@ const P = {
   play: '<path d="M7 5v14l12-7z"/>',
   wallet: '<path d="M3 7a2 2 0 0 1 2-2h13v4M3 7v11a2 2 0 0 0 2 2h15V9H5a2 2 0 0 1-2-2zM16 14.5h1"/>',
   history: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2"/>',
+  bank: '<path d="M3 10 12 4l9 6M5 10v8M9.5 10v8M14.5 10v8M19 10v8M3 21h18"/>',
+  phone: '<rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M11 18.5h2"/>',
+  cash: '<rect x="2.5" y="6" width="19" height="12" rx="2"/><circle cx="12" cy="12" r="2.6"/><path d="M6 9.5v5M18 9.5v5"/>',
+  income: '<path d="M12 4v12M6.5 10.5 12 16l5.5-5.5M5 20h14"/>',
+  minus: '<path d="M5 12h14"/>',
+  swap: '<path d="M7 7h12l-3-3M17 17H5l3 3"/>',
+  payslip: '<path d="M6 2.5h9l4 4V21.5H6zM14.5 2.5V7H19M9 11h7M9 14.5h7M9 18h4"/>',
+  gift: '<rect x="3.5" y="8" width="17" height="4" rx="1"/><path d="M5 12v8.5h14V12M12 8v12.5M12 8c-2-4-6-3.5-5.5-1S11 8 12 8c1 0 5 1 5.5-1S14 4 12 8"/>',
   up: '<path d="m6 15 6-6 6 6"/>',
   down: '<path d="m6 9 6 6 6-6"/>',
 };
+// Logo: a line breaking upward, on the app gradient.
+let logoN = 0;
+export const logo = (size = 34) => { const id = `lg${++logoN}`; return `<svg class="logo" width="${size}" height="${size}" viewBox="0 0 64 64" aria-hidden="true">
+  <defs><linearGradient id="${id}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#34e3a4"/><stop offset=".55" stop-color="#2bb8ff"/><stop offset="1" stop-color="#8b7bff"/></linearGradient></defs>
+  <rect width="64" height="64" rx="18" fill="url(#${id})"/>
+  <path d="M14 46 27 31l8 7 15-18" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M41 19h10v10" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="14" cy="46" r="4" fill="#fff"/></svg>`; };
+
 export const icon = (name, size = 22) =>
   `<svg class="ic" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[name] || ''}</svg>`;
 
@@ -102,10 +119,31 @@ export function openModal(title, bodyHtml, submit, { submitLabel = 'Save', dange
   return form;
 }
 export function closeModal() { const d = document.getElementById('modal'); if (d.open) d.close(); onSubmit = null; }
+// Turn database check errors into plain words.
+const CHECKS = {
+  renew_days: 'Renewal moves the due date by 1 to 365 days.',
+  due_day: 'Due day is a day of the month, 1 to 31.',
+  term_months: 'Number of months is 1 to 600.',
+  notify_days_before: 'Reminders can be 0 to 7 days before.',
+  title: 'Name is 1 to 80 characters.',
+  name: 'Name is 1 to 60 characters.',
+  category: 'Category is 1 to 40 characters.',
+  amount: 'Amount must be more than zero.',
+};
+export function friendlyError(err) {
+  const msg = err?.message || String(err);
+  const m = msg.match(/check constraint "\w+?_(\w+)_check"/);
+  if (m) {
+    const col = Object.keys(CHECKS).find((k) => m[1] === k || m[1].endsWith(k));
+    return col ? CHECKS[col] : 'One of the numbers is out of range or negative. Check the fields and try again.';
+  }
+  if (/duplicate key|unique/i.test(msg)) return 'You already have one with that name.';
+  return msg;
+}
 export function showFormError(err) {
   const p = document.querySelector('#modal .form-error');
-  if (!p) return toast(err.message || String(err));
-  p.textContent = err.message || String(err); p.hidden = false;
+  if (!p) return toast(friendlyError(err));
+  p.textContent = friendlyError(err); p.hidden = false;
 }
 
 // ---------- Form fields ----------

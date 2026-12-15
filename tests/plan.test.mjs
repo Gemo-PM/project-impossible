@@ -125,3 +125,79 @@ test('a renewed debt leaves this cutoff', () => {
   const pp = P.paydayPlan({ settings: S, bills: [], debts: [d], txs: [], goals: [], today, period, plan: P.bestPlan([d], 1000) });
   assert.ok(!pp.lines.some((l) => l.kind === 'debt'));
 });
+
+// ---------- 1.1.0: loans taken from salary (made-up numbers) ----------
+const tendo = { id: 't', title: 'Pay-later loan', kind: 'installment', status: 'active', priority: 'high', salary_deducted: true,
+  per_cutoff: 9000, monthly_payment: 18000, balance: 78000, due_day: 15, deducted_through: '2026-12-15' };
+const uploan = { id: 'u', title: 'Salary loan', kind: 'installment', status: 'active', priority: 'high', salary_deducted: true,
+  per_cutoff: 4500, monthly_payment: 9000, balance: 202500.20, amount_received: 125000, term_months: 24, due_day: 15, deducted_through: '2026-12-15' };
+const G = { ...S, pay_amount: 0, gross_pay: 30000, deduct_first: 5000, deduct_second: 3000 };
+
+test('take-home = gross - tax/government - salary loans; first and second payday differ', () => {
+  const a = P.salaryFor(G, [tendo, uploan], new Date(2026, 11, 15));
+  assert.equal(a.mode, 'gross');
+  assert.equal(a.before, 25000);
+  assert.equal(a.loanTotal, 13500);
+  assert.equal(a.takeHome, 11500);
+  assert.equal(P.salaryFor(G, [tendo, uploan], new Date(2026, 11, 31)).before, 27000);
+  // Without gross pay, the old take-home amount is used and loans are added back for the plan.
+  const n = P.salaryFor({ ...S, pay_amount: 12000 }, [tendo], new Date(2026, 11, 15));
+  assert.equal(n.takeHome, 12000);
+  assert.equal(n.before, 21000);
+});
+
+test('payday plan: salary loans are not shown as payments to make', () => {
+  const pp = P.paydayPlan({ settings: G, bills: [], debts: [tendo, uploan], txs: [], goals: [], today: new Date(2026, 11, 16),
+    period: P.currentPeriod(new Date(2026, 11, 16), G), plan: null });
+  assert.ok(!pp.lines.some((l) => l.kind === 'debt'));
+  assert.equal(pp.pay, 11500);
+  assert.equal(pp.salary.loans.length, 2);
+  const total = pp.lines.reduce((a, l) => a + l.amount, 0);
+  assert.ok(Math.abs(total - pp.pay) <= 1, `${total} vs ${pp.pay}`);
+});
+
+test('monthly income counts pay before loans, so the payoff plan includes salary loans', () => {
+  assert.equal(P.monthlyIncome(G, [tendo]), 30000 * 2 - 5000 - 3000);
+  const pic = P.monthlyPicture({ settings: G, bills: [], debts: [tendo, uploan], txs: [], goals: [], today: new Date(2026, 11, 16) });
+  assert.equal(pic.minimums, 27000);
+});
+
+test('when each salary loan ends (under ₱1 left over is rounding)', () => {
+  const e = P.salaryLoanEnds([tendo, uploan], G, new Date(2026, 11, 16));
+  assert.equal(e[0].id, 't');
+  assert.equal(e[0].left, 9); // 78,000 / 9,000 = 8.67 -> 9 paydays
+  assert.equal(P.ymd(e[0].next), '2026-12-31');
+  assert.equal(P.ymd(e[0].last), '2027-04-30');
+  assert.equal(e[1].left, 45); // 202,500.20 / 4,500 = 45 and 20 centavos
+});
+
+test('no due-date reminders for salary loans; a notice when one is about to end', () => {
+  const almost = { ...tendo, balance: 9000 };
+  const n = P.buildNotices({ settings: G, bills: [], debts: [almost], txs: [], today: new Date(2026, 11, 14), period: P.currentPeriod(new Date(2026, 11, 14), G) });
+  assert.ok(!n.some((x) => x.kind === 'due'));
+  assert.ok(n.some((x) => x.key.startsWith('ending:t:')));
+});
+
+test('bonus split: emergency fund first (up to 30%), the rest to the most expensive debt', () => {
+  const goals = [{ kind: 'emergency', target_amount: 20000, current_amount: 0 }];
+  const card = { id: 'c', title: 'Card', kind: 'revolving', status: 'active', balance: 10000, monthly_payment: 500 };
+  const sp = P.bonusSplit(50000, { goals, debts: [tendo, uploan, card] });
+  assert.equal(sp.save, 15000);
+  assert.equal(sp.target.id, 'u'); // ~4.6% a month beats the card's assumed 3%
+  assert.equal(sp.debt, 35000);
+});
+
+test('payslip averages per cutoff', () => {
+  const ps = [
+    { pay_date: '2026-11-15', kind: 'regular', gross: 30000, net: 17000, loans: 8000 },
+    { pay_date: '2026-11-30', kind: 'regular', gross: 31000, net: 20000, loans: 8000 },
+    { pay_date: '2026-12-15', kind: 'regular', gross: 30500, net: 11000, loans: 13500 },
+    { pay_date: '2026-12-15', kind: 'bonus', gross: 50000, net: 50000, loans: 0 },
+  ];
+  const a = P.payslipAverages(ps, S);
+  assert.equal(a.count, 3);
+  assert.equal(a.before[0], 24750);
+  assert.equal(a.before[1], 28000);
+  assert.equal(a.gross, 30500);
+  assert.deepEqual(a.deduct, [5750, 2500]);
+});

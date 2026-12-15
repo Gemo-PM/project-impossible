@@ -104,6 +104,81 @@ export function minPayment(d) {
   return 0;
 }
 
+// ---------- Salary and loans taken from it ----------
+export const isSalary = (d) => !!d.salary_deducted && Number(d.per_cutoff) > 0;
+
+// 0 for the first payday of the month, 1 for the second.
+export function payIndex(date, settings) {
+  const days = [...(settings.pay_days || [15, 31])].sort((a, b) => a - b);
+  if (days.length < 2) return 0;
+  return date.getDate() <= (days[0] + Math.min(days[1], 30)) / 2 ? 0 : 1;
+}
+
+// What one payday really looks like: pay before loans, the loans taken from it, and take-home.
+export function salaryFor(settings, debts, payDate) {
+  const loans = debts.filter((d) => d.status === 'active' && isSalary(d) && Number(d.balance) > 0)
+    .map((d) => ({ id: d.id, label: d.title, amount: Math.min(Number(d.per_cutoff), Number(d.balance)) }));
+  const loanTotal = Math.round(loans.reduce((a, l) => a + l.amount, 0) * 100) / 100;
+  const gross = Number(settings.gross_pay) || 0;
+  if (gross > 0) {
+    const gov = Number(payIndex(payDate, settings) ? settings.deduct_second : settings.deduct_first) || 0;
+    const before = Math.max(0, gross - gov);
+    return { mode: 'gross', gross, gov, before, loans, loanTotal, takeHome: before - loanTotal };
+  }
+  const takeHome = Number(settings.pay_amount) || 0;
+  return { mode: 'net', gross: 0, gov: 0, before: takeHome + loanTotal, loans, loanTotal, takeHome };
+}
+
+// Pay before loans for a whole month (the money the payoff plan works with).
+export function monthlyIncome(settings, debts) {
+  const n = settings.pay_days?.length || 2;
+  const gross = Number(settings.gross_pay) || 0;
+  if (gross > 0) return gross * n - (Number(settings.deduct_first) || 0) - (n > 1 ? Number(settings.deduct_second) || 0 : 0);
+  const loans = debts.filter((d) => d.status === 'active' && isSalary(d) && Number(d.balance) > 0)
+    .reduce((a, d) => a + Math.min(Number(d.per_cutoff), Number(d.balance)), 0);
+  return (Number(settings.pay_amount) + loans) * n;
+}
+
+// When each salary loan ends, and how much more is taken home after.
+export function salaryLoanEnds(debts, settings, today) {
+  return debts.filter((d) => d.status === 'active' && isSalary(d) && Number(d.balance) > 0).map((d) => {
+    const left = Math.max(1, Math.ceil((Number(d.balance) - 1) / Number(d.per_cutoff) - 1e-9)); // under ₱1 left over is rounding
+    const from = addDays(d.deducted_through && parseYmd(d.deducted_through) > startOf(today) ? parseYmd(d.deducted_through) : startOf(today), 1);
+    const days = paydaysBetween(from, addDays(from, left * 20 + 62), settings.pay_days, settings.weekend_rule);
+    return { id: d.id, title: d.title, perCutoff: Number(d.per_cutoff), left, last: days[left - 1] || null, next: days[0] || null };
+  }).sort((a, b) => (a.last || 0) - (b.last || 0));
+}
+
+// The most expensive active debt (highest real monthly interest).
+export function mostExpensive(debts) {
+  return debts.filter((d) => d.status === 'active' && Number(d.balance) > 0)
+    .map((d) => ({ d, rate: rateInfo(d).rate })).sort((a, b) => b.rate - a.rate)[0] || null;
+}
+
+// A bonus or 13th month: part to the emergency fund, the rest to the most expensive debt.
+export function bonusSplit(amount, { goals, debts }) {
+  const em = goals.find((g) => g.kind === 'emergency' && !g.done_at);
+  const need = em ? Math.max(0, Number(em.target_amount || 0) - Number(em.current_amount || 0)) : 0;
+  const save = Math.min(need, Math.round(amount * 0.3));
+  const top = mostExpensive(debts);
+  return { save, debt: top ? Math.min(amount - save, Number(top.d.balance)) : 0, target: top?.d || null, rate: top?.rate || 0,
+    keep: Math.max(0, amount - save - (top ? Math.min(amount - save, Number(top.d.balance)) : 0)) };
+}
+
+// Average pay per cutoff from logged payslips (last 6 of each).
+export function payslipAverages(payslips, settings) {
+  const reg = payslips.filter((p) => p.kind !== 'bonus').sort((a, b) => b.pay_date.localeCompare(a.pay_date));
+  const groups = [[], []];
+  for (const p of reg) { const g = groups[payIndex(parseYmd(p.pay_date), settings)]; if (g.length < 6) g.push(p); }
+  const avg = (arr, f) => arr.length ? Math.round(arr.reduce((a, x) => a + f(x), 0) / arr.length * 100) / 100 : 0;
+  const all = [...groups[0], ...groups[1]];
+  if (!all.length) return null;
+  const gross = avg(all, (p) => Number(p.gross));
+  const before = groups.map((g) => avg(g, (p) => Number(p.net) + Number(p.loans)));
+  return { count: all.length, gross, before,
+    deduct: before.map((b, i) => (groups[i].length ? Math.max(0, Math.round((gross - b) * 100) / 100) : 0)) };
+}
+
 // ---------- Priority ----------
 export function suggestPriority({ has_cutoff, has_collection, late_fee, affects_credit, kind }) {
   if (has_cutoff || has_collection) return 'critical';
@@ -225,7 +300,7 @@ export function dailyAverage(txs, today, estimate) {
 
 // Monthly picture: what comes in, what must go out, what is left for extra debt payments.
 export function monthlyPicture({ settings, bills, debts, txs, goals, today }) {
-  const income = Number(settings.pay_amount) * (settings.pay_days?.length || 2);
+  const income = monthlyIncome(settings, debts);
   const billTotal = bills.filter((b) => b.active).reduce((s, b) => s + billAmount(b, txs), 0);
   const active = debts.filter((d) => d.status === 'active' && Number(d.balance) > 0);
   const minimums = active.reduce((s, d) => s + minPayment(d), 0);
@@ -249,14 +324,15 @@ export const isDeferred = (x, due) => !!x.deferred_until && due < parseYmd(x.def
 // The plan for one payday: every peso gets a job until nothing is left unassigned.
 export function paydayPlan({ settings, bills, debts, txs, goals, today, period, plan }) {
   const lines = [];
-  const pay = Number(settings.pay_amount);
+  const salary = salaryFor(settings, debts, period.start);
+  const pay = salary.takeHome;
   const endEx = period.next;
   for (const b of bills.filter((x) => x.active)) {
     const due = dueInPeriod(b.due_day, period.start, endEx);
     if (due && isDeferred(b, due)) continue;
     if (due) lines.push({ kind: 'bill', ref: b.id, label: b.title, due, amount: billAmount(b, txs), priority: b.priority, rank: b.rank });
   }
-  for (const d of debts.filter((x) => x.status === 'active' && Number(x.balance) > 0)) {
+  for (const d of debts.filter((x) => x.status === 'active' && Number(x.balance) > 0 && !isSalary(x))) {
     const due = d.due_day ? dueInPeriod(d.due_day, period.start, endEx) : null;
     const amt = minPayment(d);
     if (due && isDeferred(d, due)) continue;
@@ -280,7 +356,7 @@ export function paydayPlan({ settings, bills, debts, txs, goals, today, period, 
     if (d) out.push({ kind: 'extra', ref: d.id, label: `Extra → ${d.title}`, amount: Math.round(left) });
     else out.push({ kind: 'buffer', label: 'Savings', amount: Math.round(left) });
   }
-  return { pay, lines: out, shortfall: left < 0 ? Math.round(-left) : 0,
+  return { pay, salary, lines: out, shortfall: left < 0 ? Math.round(-left) : 0,
     // what can wait when money is short: lowest priority first
     canWait: left < 0 ? lines.filter((l) => l.priority === 'low' || l.priority === 'normal').sort((a, b) => byPriority(b, a)) : [] };
 }
@@ -324,7 +400,7 @@ export function buildNotices({ settings, bills, debts, txs, today, period }) {
     if (n <= ahead) out.push({ key: `due:${b.id}:${ymd(due)}`, kind: 'due', due_on: ymd(due),
       title: `${b.title} due ${n === 0 ? 'today' : n === 1 ? 'tomorrow' : fmt(due)}`, body: `About ₱${billAmount(b, txs).toLocaleString('en-PH')}` });
   }
-  for (const d of debts.filter((x) => x.status === 'active' && x.due_day && Number(x.balance) > 0)) {
+  for (const d of debts.filter((x) => x.status === 'active' && x.due_day && Number(x.balance) > 0 && !isSalary(x))) {
     const due = nextDue(d.due_day, t), n = dayDiff(t, due);
     if (isDeferred(d, due)) continue;
     if (n <= ahead) out.push({ key: `due:${d.id}:${ymd(due)}`, kind: 'due', due_on: ymd(due),
@@ -332,6 +408,10 @@ export function buildNotices({ settings, bills, debts, txs, today, period }) {
   }
   if (dayDiff(t, period.next) <= 1) out.push({ key: `payday:${ymd(period.next)}`, kind: 'payday', due_on: ymd(period.next),
     title: dayDiff(t, period.next) === 0 ? 'Payday today' : 'Payday tomorrow', body: 'Open the plan to give every peso a job.' });
+  for (const e of salaryLoanEnds(debts, settings, t).filter((x) => x.left <= 2 && x.last)) {
+    out.push({ key: `ending:${e.id}:${ymd(e.last)}`, kind: 'win', due_on: ymd(e.last), title: `${e.title} ends after the ${fmt(e.last)} payday`,
+      body: `From then you take home ₱${e.perCutoff.toLocaleString('en-PH')} more each payday. Try not to borrow again.` });
+  }
   for (const d of debts.filter((x) => x.status === 'on_hold' && x.review_on && parseYmd(x.review_on) <= t)) {
     out.push({ key: `review:${d.id}:${d.review_on}`, kind: 'review', due_on: d.review_on,
       title: `Time to look at ${d.title} again`, body: 'It has been on hold. Can you start paying it now?' });
