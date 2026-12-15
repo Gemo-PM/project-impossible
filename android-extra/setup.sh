@@ -13,7 +13,17 @@ CODE=$(node -p "const [a,b,c]=require('./package.json').version.split('.').map(N
 sed -i -E "s/versionCode [0-9]+/versionCode $CODE/; s/versionName \"[^\"]*\"/versionName \"$VER\"/" android/app/build.gradle
 grep -q "versionCode $CODE" android/app/build.gradle || { echo "Could not set versionCode" >&2; exit 1; }
 if [ -n "${ANDROID_KEYSTORE_B64:-}" ]; then
-  mkdir -p ~/.android && echo "$ANDROID_KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
+  # Sign with the saved key, named explicitly so Gradle can't fall back to a fresh one.
+  echo "$ANDROID_KEYSTORE_B64" | base64 -d > android/app/impossible.keystore
+  keytool -list -keystore android/app/impossible.keystore -storepass android -alias androiddebugkey >/dev/null
+  cat >> android/app/build.gradle <<'G'
+
+// Project Impossible: always sign with the saved key so updates install over the old app.
+android.signingConfigs.debug.storeFile = file('impossible.keystore')
+android.signingConfigs.debug.storePassword = 'android'
+android.signingConfigs.debug.keyAlias = 'androiddebugkey'
+android.signingConfigs.debug.keyPassword = 'android'
+G
   echo "Using the saved signing key"
 else
   echo "::warning::ANDROID_KEYSTORE_B64 is not set; this APK will not update over the previous one"
