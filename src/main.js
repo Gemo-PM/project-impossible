@@ -100,7 +100,7 @@ import { NOTES } from './release-notes.js';
 
   // ---------- Notifications ----------
   async function syncNotices(first) {
-    const rows = P.buildNotices({ settings: st.settings, bills: st.data.bills, debts: st.data.debts, txs: st.data.txs, today: st.today, period: st.period });
+    const rows = P.buildNotices({ settings: st.settings, bills: st.data.bills, debts: st.data.debts, txs: st.data.txs, today: st.today, period: st.period, payments:st.data.payments });
     const have = new Set(st.data.notices.map((x) => x.key));
     const fresh = rows.filter((r) => !have.has(r.key));
     if (!fresh.length) return;
@@ -277,6 +277,8 @@ import { NOTES } from './release-notes.js';
     'edit-tx': (id) => F.txForm(id),
     'add-debt': () => F.debtForm(),
     'edit-debt': (id) => F.debtForm(id),
+    'debt-schedule': (id) => F.debtScheduleForm(id),
+    'forecast-income': () => F.forecastIncomeForm(),
     'pay-debt': (id, el) => F.payDebtForm(id, Number(el.dataset.amount) || null),
     'debt-history': (id) => F.debtHistory(id),
     'hold-debt': (id) => F.holdForm(id),

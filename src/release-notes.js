@@ -1,5 +1,11 @@
 // What's new in each version. Shown once after an update, and used as the GitHub release text.
 export const NOTES = {
+  '1.2.1': [
+    'Flexible debt schedules: daily, weekly, every two weeks, every payday, twice monthly, monthly, every two months, custom intervals and specific dates.',
+    'Set a first payment date, change an amount from a future date or move a payment without changing your outstanding balance.',
+    'Money Coach forecasts 24 months, with editable annual 13th-month pay and dated expected income.',
+    'Find Schedule on each active non-payroll debt and Expected income in Money Coach.',
+  ],
   '1.2.0': [
     'Money Coach: 12-month cash forecast with upcoming shortfalls and salary recovery dates.',
     'Try additional income, daily spending cuts and negotiated payments without changing your data.',

@@ -34,7 +34,7 @@ export function derive(data) {
   const period = P.currentPeriod(today, settings);
   const picture = P.monthlyPicture({ settings, bills: data.bills, debts: data.debts, txs: data.txs, goals: data.goals, today });
   const plan = P.bestPlan(data.debts, picture.debtBudget, settings.strategy);
-  const payday = P.paydayPlan({ settings, bills: data.bills, debts: data.debts, txs: data.txs, goals: data.goals, today, period, plan });
+  const payday = P.paydayPlan({ settings, bills: data.bills, debts: data.debts, txs: data.txs, goals: data.goals, today, period, plan, payments:data.payments, asOf:today });
   const active = data.debts.filter((d) => d.status === 'active');
   const onHold = data.debts.filter((d) => d.status === 'on_hold');
   const totalDebt = sumBy(active, (d) => d.balance);
@@ -51,7 +51,7 @@ export function derive(data) {
   const todayAllowance = Math.max(0, Math.round((allowance - spentBeforeToday) / Math.max(1, period.daysLeft)));
   // Look one cutoff ahead so a short payday is seen early.
   const nextPeriod = P.currentPeriod(period.next, settings);
-  const nextPayday = P.paydayPlan({ settings, bills: data.bills, debts: data.debts, txs: data.txs, goals: data.goals, today: period.next, period: nextPeriod, plan });
+  const nextPayday = P.paydayPlan({ settings, bills: data.bills, debts: data.debts, txs: data.txs, goals: data.goals, today: period.next, period: nextPeriod, plan, payments:data.payments, asOf:today });
   // If the next cutoff is short, this cutoff's leftover is set aside for it instead of going to extra debt payments.
   const ex = payday.lines.find((l) => l.kind === 'extra' || (l.kind === 'buffer' && l.label === 'Savings'));
   if (ex && nextPayday.shortfall > 0) {
@@ -287,9 +287,9 @@ function upcoming(st, days) {
     if (due <= end) out.push({ due, label: b.title, amount: P.billAmount(b, st.data.txs), priority: b.priority, rank: b.rank });
   }
   for (const d of st.active) {
-    if (!d.due_day || Number(d.balance) <= 0 || P.isSalary(d)) continue;
-    const due = P.nextDue(d.due_day, st.today);
-    if (due <= end) out.push({ due, label: d.title, amount: P.minPayment(d), priority: d.priority, rank: d.rank });
+    if(Number(d.balance)<=0||P.isSalary(d))continue;
+    const dates=P.hasSchedule(d)?P.debtSchedule(d,st.settings,st.today,end,st.data.payments,st.today):[P.nextDebtPayment(d,st.settings,st.today,st.data.payments)].filter(Boolean);
+    for(const x of dates)if(x.due<=end)out.push({due:x.due,label:d.title,amount:x.amount,priority:d.priority,rank:d.rank});
   }
   return out.sort((a, b) => P.byPriority(a, b) || a.due - b.due);
 }
@@ -577,11 +577,12 @@ export function debtsView(st) {
     return `<li class="debt ${x.pinned ? 'pinned' : ''}">
       <div class="d-main"><div class="d-title"><b>${esc(x.title)}</b>${x.pinned ? `<span class="tag">${icon('pin', 14)} first</span>` : ''}${priChip(x.priority)}</div>
         <small class="muted">${esc(payeeName(st, x.payee_id) || 'No payee')} · ${P.isSalary(x) ? 'Taken from salary' : { installment: 'Installment', revolving: 'Credit card', personal: 'Personal' }[x.kind]} · ${esc(rateTxt)}${x.due_day && !P.isSalary(x) ? ` · due ${x.due_day}${['st', 'nd', 'rd'][((x.due_day + 90) % 100 - 10) % 10 - 1] || 'th'}` : ''}</small>
+        ${P.hasSchedule(x) ? `<small class="muted">${esc(P.scheduleLabel(x))} · ${money(x.payment_schedule.amount||0)} per payment${P.nextDebtPayment(x,st.settings,st.today,st.data.payments)?' · next '+shortDate(P.nextDebtPayment(x,st.settings,st.today,st.data.payments).due):''}</small>` : ''}
         ${salEnd ? `<small class="muted">${money(x.per_cutoff)} each payday · ${salEnd.left} left · last ${salEnd.last ? shortDate(salEnd.last) + ', ' + salEnd.last.getFullYear() : '—'}</small>` : ''}
         ${x.deferred_until && P.parseYmd(x.deferred_until) > st.today ? `<small class="muted">Payment moved to ${shortDate(x.deferred_until)}</small>` : ''}
         ${x.status === 'on_hold' ? `<small class="muted">On hold${x.hold_reason ? `: ${esc(x.hold_reason)}` : ''}${x.review_on ? ` · look again ${shortDate(x.review_on)}` : x.review_rule === 'after_active' ? ' · after the active debts' : ''}</small>` : ''}
         ${bar((Number(x.original_amount) || Number(x.balance)) - Number(x.balance), Number(x.original_amount) || Number(x.balance))}</div>
-      <div class="d-nums"><b>${money(x.balance)}</b><small>${x.status === 'paid' ? `paid ${shortDate(x.paid_at)}` : Number(x.monthly_payment) ? `${money(x.monthly_payment)}/mo${ml && x.kind === 'installment' && !P.isSalary(x) ? ` × ${ml}` : ''}` : ''}</small>
+      <div class="d-nums"><b>${money(x.balance)}</b><small>${x.status === 'paid' ? `paid ${shortDate(x.paid_at)}` : P.hasSchedule(x) ? esc(P.scheduleLabel(x)) : Number(x.monthly_payment) ? `${money(x.monthly_payment)}/mo${ml && x.kind === 'installment' && !P.isSalary(x) ? ` × ${ml}` : ''}` : ''}</small>
         ${m && x.status === 'active' ? `<small>done ${monthYear(new Date(st.today.getFullYear(), st.today.getMonth() + m, 1))}</small>` : ''}</div>
       <div class="d-act">${x.status === 'active' ? `<button class="btn sm ${P.isSalary(x) ? '' : 'primary'}" data-action="pay-debt" data-id="${esc(x.id)}">${P.isSalary(x) ? 'Pay extra' : 'Pay'}</button>` : ''}
         ${x.status === 'active' ? `<button class="icon-btn" data-action="rank-up" data-id="${esc(x.id)}" aria-label="Move up">${icon('up', 18)}</button>
@@ -589,6 +590,7 @@ export function debtsView(st) {
           <button class="icon-btn ${x.pinned ? 'on' : ''}" data-action="pin-debt" data-id="${esc(x.id)}" aria-label="${x.pinned ? 'Unpin' : 'Pay this first'}" title="${x.pinned ? 'Unpin' : 'Pay this first'}">${icon('pin', 18)}</button>
           <button class="icon-btn" data-action="hold-debt" data-id="${esc(x.id)}" aria-label="Put on hold" title="Put on hold">${icon('pause', 18)}</button>` : ''}
         ${x.status === 'on_hold' ? `<button class="btn sm" data-action="resume-debt" data-id="${esc(x.id)}">${icon('play', 16)} Resume</button>` : ''}
+        ${!P.isSalary(x)&&x.status!=='paid'?`<button class="btn sm" data-action="debt-schedule" data-id="${esc(x.id)}">Schedule</button>`:''}
         <button class="icon-btn" data-action="edit-debt" data-id="${esc(x.id)}" aria-label="Edit">${icon('edit', 18)}</button>
         <button class="icon-btn" data-action="debt-history" data-id="${esc(x.id)}" aria-label="Payment history" title="Payment history">${icon('history', 18)}</button></div>
     </li>`;

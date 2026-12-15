@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { forecast, costRanking } from '../src/coach.js';
+import { forecast as actualForecast, costRanking } from '../src/coach.js';
+const forecast=(data,today,options={})=>actualForecast(data,today,{horizon:12,...options});
 const today = new Date(2027,0,15);
 const fixture = () => ({
  settings:{gross_pay:10000,deduct_first:1000,deduct_second:1000,pay_days:[15,31],weekend_rule:'none',daily_budget:0,family_limit:0},
@@ -52,4 +53,22 @@ test('what-if loan requires full repayment terms and stops after term',()=>{
 test('unknown loan cost sorts below known and does not become zero',()=>{
  const d=fixture();d.debts=[{id:'a',status:'active',kind:'personal',balance:2000,monthly_payment:100},{id:'b',status:'active',kind:'revolving',balance:2000,apr:36}];
  const r=costRanking(d.debts,d.settings);assert.equal(r[0].id,'b');assert.equal(r[1].rate,null);
+});
+
+test('cutoff loan starts at month-end and caps final payment',()=>{
+ const d=fixture();d.debts=[{id:'x',title:'Loan',status:'active',kind:'personal',balance:60000,monthly_payment:18000,payment_schedule:{frequency:'cutoff',start:'2027-01-31',amount:9000}}];
+ const r=actualForecast(d,today);assert.equal(r.rows.length,24);assert.equal(r.rows[0].debts,9000);assert.equal(r.rows[1].debts,18000);assert.equal(r.rows[3].debts,15000);assert.equal(r.remainingDebt,0);
+});
+test('weekly schedules consume recorded payments and cap final payment',()=>{
+ const d=fixture();d.debts=[{id:'x',status:'active',kind:'personal',balance:300,monthly_payment:100,payment_schedule:{frequency:'weekly',start:'2027-01-08',amount:100}}];d.payments=[{debt_id:'x',paid_on:'2027-01-08',amount:100}];
+ const r=actualForecast(d,today);assert.equal(r.rows[0].debts,300);assert.equal(r.remainingDebt,0);
+});
+test('annual income in December 2027 and dated other income',()=>{
+ const d=fixture();d.settings.forecast_income={annual:5000,month:12,day:15,extra:[{date:'2027-02-01',amount:1000,label:'Gift'}]};
+ const r=actualForecast(d,today);assert.equal(r.rows[1].income,19000);assert.equal(r.rows[11].income,23000);assert.equal(r.rows[23].income,23000);
+});
+test('identified 13th month already received is not added again',()=>{
+ const d=fixture();d.settings.forecast_income={annual:5000,month:12,day:15};
+ d.payslips=[{kind:'bonus',pay_date:'2027-12-15',note:'13th month',net:5000}];
+ const r=actualForecast(d,new Date(2027,11,15));assert.equal(r.rows[0].income,18000);assert.equal(r.rows[12].income,23000);
 });

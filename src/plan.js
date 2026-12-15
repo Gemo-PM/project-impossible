@@ -303,7 +303,7 @@ export function monthlyPicture({ settings, bills, debts, txs, goals, today }) {
   const income = monthlyIncome(settings, debts);
   const billTotal = bills.filter((b) => b.active).reduce((s, b) => s + billAmount(b, txs), 0);
   const active = debts.filter((d) => d.status === 'active' && Number(d.balance) > 0);
-  const minimums = active.reduce((s, d) => s + minPayment(d), 0);
+  const minimums = active.reduce((s, d) => s + scheduleMonthly(d, settings), 0);
   const daily = dailyAverage(txs, today, settings.daily_budget);
   const living = Math.round(daily.value * 30.4);
   const family = Number(settings.family_limit);
@@ -322,7 +322,7 @@ export function monthlyPicture({ settings, bills, debts, txs, goals, today }) {
 export const isDeferred = (x, due) => !!x.deferred_until && due < parseYmd(x.deferred_until);
 
 // The plan for one payday: every peso gets a job until nothing is left unassigned.
-export function paydayPlan({ settings, bills, debts, txs, goals, today, period, plan }) {
+export function paydayPlan({ settings, bills, debts, txs, goals, today, period, plan, payments=[], asOf=today }) {
   const lines = [];
   const salary = salaryFor(settings, debts, period.start);
   const pay = salary.takeHome;
@@ -333,6 +333,7 @@ export function paydayPlan({ settings, bills, debts, txs, goals, today, period, 
     if (due) lines.push({ kind: 'bill', ref: b.id, label: b.title, due, amount: billAmount(b, txs), priority: b.priority, rank: b.rank });
   }
   for (const d of debts.filter((x) => x.status === 'active' && Number(x.balance) > 0 && !isSalary(x))) {
+    if(hasSchedule(d)){for(const x of debtSchedule(d,settings,period.start,addDays(endEx,-1),payments,asOf))lines.push({kind:'debt',ref:d.id,label:d.title,due:x.due,amount:x.amount,priority:d.priority,rank:d.rank});continue;}
     const due = d.due_day ? dueInPeriod(d.due_day, period.start, endEx) : null;
     const amt = minPayment(d);
     if (due && isDeferred(d, due)) continue;
@@ -389,7 +390,7 @@ export function badges({ debts, payments, txs, goals, today }) {
 }
 
 // ---------- Notifications ----------
-export function buildNotices({ settings, bills, debts, txs, today, period }) {
+export function buildNotices({ settings, bills, debts, txs, today, period, payments=[] }) {
   const out = [];
   const t = startOf(today);
   const ahead = Math.max(1, Number(settings.notify_days_before ?? 1)) + 1;
@@ -400,11 +401,12 @@ export function buildNotices({ settings, bills, debts, txs, today, period }) {
     if (n <= ahead) out.push({ key: `due:${b.id}:${ymd(due)}`, kind: 'due', due_on: ymd(due),
       title: `${b.title} due ${n === 0 ? 'today' : n === 1 ? 'tomorrow' : fmt(due)}`, body: `About ₱${billAmount(b, txs).toLocaleString('en-PH')}` });
   }
-  for (const d of debts.filter((x) => x.status === 'active' && x.due_day && Number(x.balance) > 0 && !isSalary(x))) {
-    const due = nextDue(d.due_day, t), n = dayDiff(t, due);
+  for (const d of debts.filter((x) => x.status === 'active' && (x.due_day||hasSchedule(x)) && Number(x.balance) > 0 && !isSalary(x))) {
+    const next=nextDebtPayment(d,settings,t,payments);if(!next)continue;
+    const due=next.due,n=dayDiff(t,due);
     if (isDeferred(d, due)) continue;
     if (n <= ahead) out.push({ key: `due:${d.id}:${ymd(due)}`, kind: 'due', due_on: ymd(due),
-      title: `${d.title} payment due ${n === 0 ? 'today' : n === 1 ? 'tomorrow' : fmt(due)}`, body: `₱${minPayment(d).toLocaleString('en-PH')}` });
+      title: `${d.title} payment due ${n === 0 ? 'today' : n === 1 ? 'tomorrow' : fmt(due)}`, body: `₱${next.amount.toLocaleString('en-PH')}` });
   }
   if (dayDiff(t, period.next) <= 1) out.push({ key: `payday:${ymd(period.next)}`, kind: 'payday', due_on: ymd(period.next),
     title: dayDiff(t, period.next) === 0 ? 'Payday today' : 'Payday tomorrow', body: 'Open the plan to give every peso a job.' });
@@ -549,4 +551,67 @@ export function cashGap(balance, counted) {
   const diff = Math.round((Number(counted) - Number(balance)) * 100) / 100;
   if (Math.abs(diff) < 0.01) return null;
   return diff < 0 ? { kind: 'expense', amount: -diff } : { kind: 'income', amount: diff };
+}
+
+export const SCHEDULE_FREQ=[['legacy','Existing monthly'],['once','One-time'],['daily','Daily'],['weekly','Weekly'],['biweekly','Every two weeks'],['cutoff','Every payday'],['twice_monthly','Twice monthly (custom days)'],['monthly','Monthly'],['bimonthly','Every two months'],['custom','Every N days'],['dates','Specific dates and amounts'],['flexible','No fixed schedule']];
+export const hasSchedule=d=>!!d.payment_schedule?.frequency&&!isSalary(d);
+export const scheduleLabel=d=>SCHEDULE_FREQ.find(([v])=>v===d.payment_schedule?.frequency)?.[1]||'Monthly';
+const sr=n=>Math.round(n*100)/100;
+export function scheduleMonthly(d,settings={}){
+ const q=d.payment_schedule;if(!hasSchedule(d))return minPayment(d);
+ const a=Number(q.amount)||0,f={daily:365.25/12,weekly:365.25/84,biweekly:365.25/168,cutoff:settings.pay_days?.length||2,twice_monthly:2,monthly:1,bimonthly:.5,custom:365.25/12/Math.max(1,Number(q.interval)||1)};
+ if(q.frequency==='once')return Math.min(Number(d.balance),a||Number(d.balance));
+ if(q.frequency==='dates')return Math.min(Number(d.balance),(q.dates||[]).reduce((s,x)=>s+Number(x.amount||0),0));
+ return Math.min(Number(d.balance),sr(a*(f[q.frequency]||0)));
+}
+// Actual payments since the first date cover scheduled amounts oldest first.
+export function debtSchedule(d,settings,from,to,payments=[],asOf=from){
+ if(!hasSchedule(d)||d.status!=='active'||!(Number(d.balance)>0)||to<from)return [];
+ const q=d.payment_schedule,start=q.start?parseYmd(q.start):startOf(from),end=startOf(to),a=Number(q.amount)||0,all=[];
+ if(!Number.isFinite(+start)||q.frequency==='flexible')return [];
+ const add=(dt,amount=a)=>{
+   if(dt<start||dt>end||!Number.isFinite(+dt))return;
+   if(q.move_date===ymd(dt)&&q.move_to)dt=parseYmd(q.move_to);
+   if(dt>end||isDeferred(d,dt))return;
+   if(q.change_date&&ymd(dt)>=q.change_date&&q.change_amount!=null&&!['dates','once'].includes(q.frequency))amount=Number(q.change_amount);
+   if(amount>0)all.push({due:dt,amount:sr(amount)});
+ };
+ if(q.frequency==='once')add(start,a||Number(d.balance));
+ else if(q.frequency==='dates')for(const x of q.dates||[])add(parseYmd(x.date),Number(x.amount));
+ else if(q.frequency==='cutoff'){
+   // Every payday follows configured days; the first agreed date itself is not moved.
+   add(start);for(const dt of paydaysBetween(addDays(start,1),end,settings.pay_days||[15,31],settings.weekend_rule||'before'))add(dt);
+ }else if(['monthly','bimonthly','twice_monthly'].includes(q.frequency)){
+   for(let i=0;i<1200;i+=q.frequency==='bimonthly'?2:1){
+     const m=new Date(start.getFullYear(),start.getMonth()+i,1);if(m>end)break;
+     const days=q.frequency==='twice_monthly'?[...new Set(q.days||[15,31])]:[start.getDate()];
+     const unique=new Set(days.map(day=>ymd(dateIn(m.getFullYear(),m.getMonth(),Number(day)))));
+     for(const k of unique)add(parseYmd(k));
+   }
+ }else{
+   const step={daily:1,weekly:7,biweekly:14,custom:Math.max(1,Math.min(365,Number(q.interval)||1))}[q.frequency];
+   if(step)for(let dt=start,i=0;dt<=end&&i<50000;dt=addDays(dt,step),i++)add(dt);
+ }
+ all.sort((x,y)=>x.due-y.due);
+ let credit=payments.filter(p=>p.debt_id===d.id&&!p.auto&&p.paid_on>=ymd(start)&&p.paid_on<=ymd(asOf)).reduce((s,p)=>s+Number(p.amount),0),balance=Number(d.balance);
+ const out=[];
+ for(const x of all){
+   const used=Math.min(credit,x.amount);credit=sr(credit-used);
+   const amount=sr(Math.min(balance,x.amount-used));if(amount<=0)continue;
+   const due=x.due<asOf?startOf(asOf):x.due;balance=sr(balance-amount);
+   if(due>=from&&due<=to)out.push({due,amount});
+   if(balance<=0)break;
+ }
+ return out;
+}
+export function nextDebtPayment(d,settings,today,payments=[]){
+ if(hasSchedule(d))return debtSchedule(d,settings,today,addDays(today,730),payments,today)[0]||null;
+ if(!d.due_day||isSalary(d))return null;
+ let due=nextDue(d.due_day,today);if(d.deferred_until&&due<parseYmd(d.deferred_until))due=nextDue(d.due_day,parseYmd(d.deferred_until));
+ return {due,amount:minPayment(d)};
+}
+export const isThirteenth=p=>/13(?:th)?[\s-]*(?:month|mo\b)|thirteenth[\s-]*month/i.test(String(p.note||p.label||''));
+export function estimateAnnualBonus(data){
+ const prior=(data.payslips||[]).filter(p=>p.kind==='bonus'&&isThirteenth(p)&&Number(p.net)>0).sort((a,b)=>b.pay_date.localeCompare(a.pay_date))[0];
+ return prior?Number(prior.net):0;
 }

@@ -12,7 +12,7 @@ const active = (d) => d.status === 'active' && pos(d.balance) > 0;
 export function costRanking(debts, settings) {
   return debts.filter(active).map(d => {
     const salary = P.isSalary(d);
-    const payment = salary ? pos(d.per_cutoff) * (settings.pay_days?.length || 2) : P.minPayment(d);
+    const payment = salary ? pos(d.per_cutoff) * (settings.pay_days?.length || 2) : P.scheduleMonthly(d,settings);
     // A personal loan without an APR is unknown, not automatically interest-free.
     const info = P.rateInfo(d);
     const rate = info.source === 'unknown' || info.source === 'none' ? null : info.rate;
@@ -31,7 +31,7 @@ export function forecast(data, today, options = {}) {
   const warnings = [];
   if (!wallets.length) warnings.push('No active wallets. Opening cash is assumed to be zero.');
   if (wallets.some(w => n(w.balance) < 0)) warnings.push('A wallet has a negative balance. Reconcile wallet entries before relying on this forecast.');
-  if (debts.some(d => !P.isSalary(d) && (!d.due_day || !P.minPayment(d)))) warnings.push('Some debts have no due date or payment. Unscheduled amounts are not automatically repaid; payments without a due day are placed at month-end.');
+  if (debts.some(d => !P.isSalary(d) && (!P.hasSchedule(d)&&(!d.due_day||!P.minPayment(d))))) warnings.push('Some debts have no due date or payment. Unscheduled amounts are not automatically repaid; payments without a due day are placed at month-end.');
   if ((data.debts || []).some(d => d.status === 'on_hold' && pos(d.balance))) warnings.push('On-hold debts are excluded until resumed.');
   if ((data.bills || []).some(b => !b.active)) warnings.push('Paused bills are excluded until activated.');
   if (debts.some(d => d.kind === 'revolving')) warnings.push('Revolving interest is estimated monthly from the stored or assumed rate; actual statement charges can differ.');
@@ -53,11 +53,17 @@ export function forecast(data, today, options = {}) {
   const netBefore = pos(s.pay_amount) + sum(debts.filter(P.isSalary), d => pos(d.per_cutoff));
   const rows = [], events = [];
   let cash = opening;
-  const horizon = new Date(start.getFullYear(), start.getMonth() + 12, 0);
+  const horizonMonths=options.horizon===12?12:24;
+  const horizon=new Date(start.getFullYear(),start.getMonth()+horizonMonths,0);
+  const flexible=new Map(debts.filter(P.hasSchedule).map(d=>[d.id,P.debtSchedule(d,s,start,horizon,payments,start)]));
+  const income=s.forecast_income||{},annual=income.annual==null?P.estimateAnnualBonus(data):pos(income.annual);
+  const annualReceived=y=>(data.payslips||[]).some(p=>p.kind==='bonus'&&P.isThirteenth(p)&&p.pay_date.slice(0,4)===String(y)&&p.pay_date<=startKey)||txs.some(t=>t.kind==='income'&&P.isThirteenth(t)&&t.occurred_on.slice(0,4)===String(y)&&t.occurred_on<=startKey);
+  if(!annual)warnings.push('13th-month income is excluded until an estimate or identified bonus payslip is entered.');
+  if(debts.some(d=>P.hasSchedule(d)&&d.payment_schedule.frequency==='flexible'))warnings.push('No-fixed-schedule debts remain outstanding unless separately planned.');
   const scheduled = new Set(P.paydaysBetween(start, horizon, s.pay_days || [15,31], s.weekend_rule || 'before').map(key));
   const logged = new Set(paydays.filter(p => p.pay_date <= startKey && pos(p.received) > 0).map(p => p.pay_date));
   const recorded = (arr, fn) => sum(arr.filter(fn), x => x.amount);
-  for (let i=0; i<12; i++) {
+  for (let i=0; i<horizonMonths; i++) {
     const first = new Date(start.getFullYear(), start.getMonth()+i, 1);
     const end = new Date(first.getFullYear(), first.getMonth()+1, 0);
     const from = i === 0 ? start : first, m = month(first);
@@ -79,6 +85,12 @@ export function forecast(data, today, options = {}) {
     for (const d of debts) {
       if (salaryIds.has(d.id) || d.balance <= 0) continue;
       if (i > 0 && d.kind === 'revolving') d.balance = round(d.balance * (1 + P.rateInfo(d).rate));
+      if(flexible.has(d.id)){
+        const dates=flexible.get(d.id).filter(x=>month(x.due)===m);
+        let cut=d.id===options.debtId?reduction:0;
+        for(const x of dates){const applied=Math.min(cut,x.amount);cut-=applied;schedule(x.due,'debts',x.amount-applied,d.title,d);}
+        continue;
+      }
       const due = P.dateIn(first.getFullYear(), first.getMonth(), d.due_day || 31);
       if (P.isDeferred(d,due)) continue;
       // Recorded payments already reduced the stored balance; subtract them from this month's scheduled payment, not the balance.
@@ -90,6 +102,11 @@ export function forecast(data, today, options = {}) {
     const familyPaid = i === 0 ? recorded(txs,t=>t.kind==='family_out' && sameMonth(t.occurred_on,m) && t.occurred_on <= startKey) : 0;
     schedule(end,'family',Math.max(0,pos(s.family_limit)-familyPaid),'Family allowance');
     schedule(end,'income',sideIncome,'Scenario additional income');
+    const bonusDate=P.dateIn(first.getFullYear(),Math.max(1,Math.min(12,Number(income.month)||12))-1,Math.max(1,Math.min(31,Number(income.day)||15)));
+    if(annual&&month(bonusDate)===m&&bonusDate>=from&&!annualReceived(first.getFullYear()))schedule(bonusDate,'income',annual,'Estimated 13th-month pay');
+    for(const e of income.extra||[]){if(!sameMonth(e.date,m)||e.date<startKey)continue;
+      const logged=txs.some(t=>t.kind==='income'&&t.occurred_on===e.date&&t.occurred_on<=startKey&&String(t.note||'').trim().toLowerCase()===String(e.label||'').trim().toLowerCase()&&Math.abs(Number(t.amount)-Number(e.amount))<.005);
+      if(!logged)schedule(P.parseYmd(e.date),'income',pos(e.amount),e.label||'Expected income');}
     if (i === 0) {
       schedule(from,'scenario',purchase,'Scenario purchase');
       schedule(from,'income',useLoan,'Scenario loan proceeds');

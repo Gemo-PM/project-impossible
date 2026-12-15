@@ -138,6 +138,8 @@ export function debtForm(id) {
       if (!(b > 0)) throw new Error('Enter the balance owed.');
       Object.assign(row, { balance: b, monthly_payment: n(fd, 'monthly') || 0, apr: n(fd, 'apr'), amount_received: null, term_months: null, early_discount: null });
     }
+    if(salary&&P.hasSchedule(x))row.payment_schedule=null;
+    if(id&&P.hasSchedule(x)&&!salary){row.balance=Number(x.balance);row.monthly_payment=Number(x.monthly_payment);}
     row.payee_id = await payeeId(payeeName, fd.get('payee_kind'));
     if (id) {
       if (Number(x.original_amount) < row.balance) row.original_amount = row.balance;
@@ -212,7 +214,7 @@ async function confirmDelete(table, id, label) {
 // ---------- Debt payment ----------
 export function payDebtForm(id, amount) {
   const d = ctx.st.data.debts.find((x) => x.id === id);
-  const amt = amount || (P.isSalary(d) ? '' : P.minPayment(d)) || '';
+  const amt=amount||(P.isSalary(d)?'':P.nextDebtPayment(d,ctx.st.settings,ctx.st.today,ctx.st.data.payments)?.amount||P.minPayment(d))||'';
   openModal(`Pay ${d.title}`, `
     <p class="muted">Balance ${money(d.balance)}${Number(d.monthly_payment) ? ` · monthly ${money(d.monthly_payment)}` : ''}</p>
     <div class="two">${field('Amount', num('amount', Math.round(Number(amt) * 100) / 100, 'required'))}${field('Date', dateInput('paid_on', today()))}</div>
@@ -744,4 +746,56 @@ export function countCash() {
         : `<b>${money(gap.amount)}</b> more than the app thinks (${money(w.balance)}). It will be saved as extra cash.`;
   };
   form.addEventListener('input', sync); form.addEventListener('change', sync); sync();
+}
+
+
+const validSchedDate=v=>/^\d{4}-\d{2}-\d{2}$/.test(v)&&P.ymd(P.parseYmd(v))===v;
+export function debtScheduleForm(id){
+ const d=ctx.st.data.debts.find(x=>x.id===id);if(!d||P.isSalary(d))return;
+ const q=d.payment_schedule||{},start=q.start||d.deferred_until||P.ymd(P.nextDue(d.due_day||ctx.st.today.getDate(),ctx.st.today));
+ const form=openModal('Payment schedule · '+d.title,
+ '<p class="muted">Outstanding '+money(d.balance)+'. This changes dates and amounts only, not your balance or payment history. Recorded payments since the first date cover the oldest scheduled amounts first.</p>'+
+ field('Frequency',select('frequency',P.SCHEDULE_FREQ,q.frequency||'legacy'))+'<div id="schedule-details">'+
+ field('First payment date',dateInput('start',start))+
+ field('Amount per payment',num('amount',q.amount??d.monthly_payment),'One-time can use the full balance.')+
+ field('Custom interval in days',num('interval',q.interval||3,'step="1" max="365"'))+
+ field('Twice-monthly days (1–31)',text('days',(q.days||[15,31]).join(',')),'31 means last day of shorter months.')+
+ field('Specific dates and amounts','<textarea name="dates" rows="4" placeholder="YYYY-MM-DD, amount">'+esc((q.dates||[]).map(x=>x.date+', '+x.amount).join('\n'))+'</textarea>','One line per payment; only for Specific dates.')+
+ field('Change amount starting on',dateInput('change_date',q.change_date||''))+
+ field('New amount per payment',num('change_amount',q.change_amount??''),'Leave both blank if unchanged.')+
+ field('Move a scheduled payment from',dateInput('move_date',q.move_date||''))+
+ field('Move payment to',dateInput('move_to',q.move_to||''),'Requires lender agreement. Other dates remain unchanged.')+'</div>',
+ async fd=>{
+ const frequency=fd.get('frequency');
+ if(frequency==='legacy'){await upd('debts',id,{payment_schedule:null});await ctx.reload();toast('Schedule saved');return;}
+ const start=fd.get('start'),amount=Number(fd.get('amount'))||0,interval=Number(fd.get('interval')),days=String(fd.get('days')).split(',').map(x=>Number(x.trim()));
+ if(!validSchedDate(start))throw Error('Select a valid first payment date.');
+ if(!['once','dates','flexible'].includes(frequency)&&!(amount>0))throw Error('Enter a positive payment amount.');
+ if(frequency==='custom'&&(!Number.isInteger(interval)||interval<1||interval>365))throw Error('Interval must be 1–365 days.');
+ if(frequency==='twice_monthly'&&(days.length!==2||new Set(days).size!==2||days.some(x=>!Number.isInteger(x)||x<1||x>31)))throw Error('Enter two different days from 1 to 31.');
+ const dates=String(fd.get('dates')||'').split(/\n/).filter(x=>x.trim()).map(x=>{const [date,a]=x.split(',').map(x=>x.trim());return {date,amount:Number(a)};});
+ if(frequency==='dates'&&(!dates.length||dates.some(x=>!validSchedDate(x.date)||x.date<start||!(x.amount>0)||!Number.isFinite(x.amount))))throw Error('Enter valid dates on or after the first date and positive amounts.');
+ const change_date=fd.get('change_date')||null,raw=fd.get('change_amount'),change_amount=raw===''?null:Number(raw);
+ if(!!change_date!==(change_amount!==null)||change_date&&(!validSchedDate(change_date)||change_date<start||!(change_amount>0)))throw Error('Enter both a valid change date and positive new amount, or leave both blank.');
+ const move_date=fd.get('move_date')||null,move_to=fd.get('move_to')||null;
+ if(!!move_date!==!!move_to||move_date&&(!validSchedDate(move_date)||!validSchedDate(move_to)||move_date<start||move_to<move_date))throw Error('Enter both move dates; the new date cannot be earlier.');
+ const payment_schedule={frequency,start,amount:frequency==='once'?(amount||Number(d.balance)):amount,interval:frequency==='custom'?interval:3,days:frequency==='twice_monthly'?days:[15,31],dates:frequency==='dates'?dates:[],change_date,change_amount,move_date,move_to};
+ await upd('debts',id,{payment_schedule,monthly_payment:P.scheduleMonthly({...d,payment_schedule},ctx.st.settings)});
+ await ctx.reload();toast('Schedule saved');
+ });
+ const sync=()=>{form.querySelector('#schedule-details').hidden=form.querySelector('[name=frequency]').value==='legacy';};form.addEventListener('change',sync);sync();
+}
+export function forecastIncomeForm(){
+ const q=ctx.st.settings.forecast_income||{},est=P.estimateAnnualBonus(ctx.st.data);
+ openModal('Expected income','<p class="muted">Forecast only; nothing is deposited to wallets.</p>'+
+ field('Annual 13th-month estimate (net ₱)',num('annual',q.annual??est),'Editable estimate; zero disables it.')+
+ field('Expected payout month (1–12)',num('month',q.month||12,'step="1" max="12"'))+
+ field('Expected payout day (1–31)',num('day',q.day||15,'step="1" max="31"'))+
+ field('Other expected income','<textarea name="income" rows="5" placeholder="YYYY-MM-DD, amount, description">'+esc((q.extra||[]).map(x=>x.date+', '+x.amount+', '+x.label).join('\n'))+'</textarea>','One line per income. Remove when received, or record an income transaction with the same date, amount and description.'),async fd=>{
+ const annual=Number(fd.get('annual'))||0,month=Number(fd.get('month')),day=Number(fd.get('day'));
+ if(annual<0||!Number.isInteger(month)||month<1||month>12||!Number.isInteger(day)||day<1||day>31)throw Error('Check amount and payout date.');
+ const extra=String(fd.get('income')||'').split(/\n/).filter(x=>x.trim()).map(line=>{const [date,a,...rest]=line.split(',').map(x=>x.trim());return {date,amount:Number(a),label:rest.join(', ').trim()};});
+ if(extra.some(x=>!validSchedDate(x.date)||!(x.amount>0)||!Number.isFinite(x.amount)||!x.label))throw Error('Each entry needs date, positive amount and description.');
+ await upd('settings',ctx.userId,{forecast_income:{annual,month,day,extra}},'user_id');await ctx.reload();toast('Expected income saved');
+ });
 }
