@@ -1,0 +1,55 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { forecast, costRanking } from '../src/coach.js';
+const today = new Date(2027,0,15);
+const fixture = () => ({
+ settings:{gross_pay:10000,deduct_first:1000,deduct_second:1000,pay_days:[15,31],weekend_rule:'none',daily_budget:0,family_limit:0},
+ wallets:[{balance:1000}], debts:[], bills:[], txs:[], payments:[], paydays:[]
+});
+test('12 months, partial starting month, salary and wallet carry forward',()=>{
+ const r=forecast(fixture(),today);
+ assert.equal(r.rows.length,12); assert.equal(r.rows[0].end,19000);
+ assert.equal(r.rows[1].opening,19000); assert.equal(r.rows[1].end,37000);
+});
+test('salary recorded today is not counted twice',()=>{
+ const d=fixture();d.paydays=[{pay_date:'2027-01-15',received:9000}];
+ assert.equal(forecast(d,today).rows[0].end,10000);
+});
+test('salary loan ends and releases income; already deducted today counted once',()=>{
+ const d=fixture();d.debts=[{id:'s',status:'active',kind:'installment',salary_deducted:true,per_cutoff:3000,balance:2000,deducted_through:'2027-01-15'}];
+ d.payments=[{debt_id:'s',auto:true,paid_on:'2027-01-15',amount:3000}];
+ const r=forecast(d,today);
+ assert.equal(r.rows[0].payroll,5000);assert.equal(r.rows[0].end,14000);
+ assert.equal(r.rows[1].income,18000);
+});
+test('current month logged bill and debt payments reduce obligations without double-counting balances',()=>{
+ const d=fixture();d.bills=[{id:'b',active:true,due_day:10,amount:1000}];
+ d.txs=[{bill_id:'b',kind:'bill',occurred_on:'2027-01-10',amount:1000}];
+ d.debts=[{id:'d',status:'active',kind:'installment',balance:500,monthly_payment:1000,due_day:10}];
+ d.payments=[{debt_id:'d',paid_on:'2027-01-10',amount:1000}];
+ const r=forecast(d,today);assert.equal(r.rows[0].bills,0);assert.equal(r.rows[0].debts,0);
+ assert.equal(r.rows[1].debts,500);assert.equal(r.rows[2].debts,0);
+});
+test('shortfall before payday is visible even when month-end is positive',()=>{
+ const d=fixture();d.bills=[{id:'b',active:true,due_day:20,amount:12000}];
+ const r=forecast(d,today);assert.equal(r.rows[0].low,-2000);assert.equal(r.rows[0].end,7000);assert.ok(r.firstShort);
+});
+test('scenario is read-only, reduces payments and preserves balance until later',()=>{
+ const d=fixture();d.debts=[{id:'d',status:'active',kind:'personal',balance:20000,monthly_payment:1000,due_day:20}];
+ const before=JSON.stringify(d);const base=forecast(d,today);const r=forecast(d,today,{debtId:'d',reduction:500,sideIncome:1000,purchase:2000});
+ assert.equal(r.rows[0].end,17500);assert.equal(r.remainingDebt,14000);assert.equal(base.remainingDebt,8000);assert.equal(JSON.stringify(d),before);
+});
+test('paused, deferred and unscheduled items handled explicitly',()=>{
+ const d=fixture();d.bills=[{id:'a',active:false,due_day:20,amount:5000},{id:'b',active:true,due_day:20,amount:1000,deferred_until:'2027-02-01'}];
+ d.debts=[{id:'x',status:'on_hold',balance:1000,monthly_payment:100,due_day:20},{id:'y',status:'active',kind:'personal',balance:1000}];
+ const r=forecast(d,today);assert.equal(r.rows[0].bills,0);assert.equal(r.rows[1].bills,1000);assert.equal(r.remainingDebt,1000);assert.ok(r.warnings.length>=3);
+});
+test('what-if loan requires full repayment terms and stops after term',()=>{
+ const d=fixture();const invalid=forecast(d,today,{loan:1000,loanPayment:10,loanMonths:2});assert.equal(invalid.loanValid,false);assert.equal(invalid.rows[0].end,19000);
+ const r=forecast(d,today,{loan:1000,loanPayment:600,loanMonths:2});
+ assert.equal(r.rows[0].end,20000);assert.equal(r.rows[1].scenario,600);assert.equal(r.rows[2].scenario,600);assert.equal(r.rows[3].scenario,0);
+});
+test('unknown loan cost sorts below known and does not become zero',()=>{
+ const d=fixture();d.debts=[{id:'a',status:'active',kind:'personal',balance:2000,monthly_payment:100},{id:'b',status:'active',kind:'revolving',balance:2000,apr:36}];
+ const r=costRanking(d.debts,d.settings);assert.equal(r[0].id,'b');assert.equal(r[1].rate,null);
+});

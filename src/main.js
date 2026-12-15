@@ -2,6 +2,7 @@ import './styles.css';
 import { sb, loadAll, upd, upsertNotices, auditLog } from './db.js';
 import { esc, icon, toast, money, openModal, field, logo } from './ui.js';
 import * as V from './views.js';
+import { coachView, coachResults } from './coach-view.js';
 import * as F from './forms.js';
 import * as P from './plan.js';
 import { APP_VERSION } from './config.js';
@@ -12,6 +13,7 @@ import { NOTES } from './release-notes.js';
   const ROUTES = {
     dashboard: { label: 'Home', icon: 'home', view: V.dashboard },
     plan: { label: 'Plan', icon: 'plan', view: V.planView },
+    coach: { label: 'Money Coach', icon: 'wallet', view: (st) => coachView(st, coachOptions) },
     tracker: { label: 'Tracker', icon: 'tracker', view: V.tracker },
     debts: { label: 'Debts', icon: 'debts', view: V.debtsView },
     bills: { label: 'Bills', icon: 'bills', view: V.billsView },
@@ -19,10 +21,10 @@ import { NOTES } from './release-notes.js';
     payslips: { label: 'Payslips', icon: 'payslip', view: V.payslipsView },
     settings: { label: 'Settings', icon: 'settings', view: (st) => V.settingsView(st, session?.user?.email) },
   };
-  const MORE = ['tracker', 'spending', 'bills', 'payslips', 'settings'];
+  const MORE = ['coach', 'tracker', 'spending', 'bills', 'payslips', 'settings'];
   const root = document.getElementById('app');
   let session = null, st = null, authMode = 'signin', authMsg = null, filters = {}, loading = false;
-  let chartObserver = null, updateInfo = null;
+  let chartObserver = null, updateInfo = null, coachOptions = {};
 
   const route = () => (ROUTES[location.hash.slice(1)] ? location.hash.slice(1) : 'dashboard');
 
@@ -256,6 +258,7 @@ import { NOTES } from './release-notes.js';
   // ---------- Actions ----------
   const sortedActive = () => [...st.active].sort(P.byPriority);
   const actions = {
+    'coach-reset': () => { coachOptions = {}; render(); },
     'retry': () => reload(),
     'add-tx': () => F.txForm(),
     'add-income': () => F.txForm(null, 'income'),
@@ -308,7 +311,7 @@ import { NOTES } from './release-notes.js';
           <span class="grow"><b>${esc({ insert: 'Added', update: 'Changed', delete: 'Deleted' }[r.action])}</b> ${esc(r.table_name.replace(/_/g, ' '))}: ${esc(what)}</span></li>`;
       }).join('')}</ul>` : '<p class="muted">No changes yet.</p>';
     },
-    'sign-out': async () => { closeOverlays(); await sb.auth.signOut(); st = null; renderAuth(); },
+    'sign-out': async () => { closeOverlays(); await sb.auth.signOut(); st = null; coachOptions = {}; renderAuth(); },
   };
 
   async function moveRank(id, dir) {
@@ -336,6 +339,11 @@ import { NOTES } from './release-notes.js';
 
   document.addEventListener('change', async (e) => {
     const t = e.target;
+    if (t.dataset.coach && st && route() === 'coach') {
+      coachOptions[t.dataset.coach] = t.value;
+      document.getElementById('coach-results').innerHTML = coachResults(st, coachOptions);
+      return;
+    }
     if (t.dataset.action === 'set-strategy') {
       await upd('settings', session.user.id, { strategy: t.value }, 'user_id'); await reload(); toast('Plan updated');
     }
@@ -343,6 +351,12 @@ import { NOTES } from './release-notes.js';
   });
   let qTimer;
   document.addEventListener('input', (e) => {
+    const t = e.target;
+    if (t.dataset.coach && st && route() === 'coach') {
+      coachOptions[t.dataset.coach] = t.value;
+      document.getElementById('coach-results').innerHTML = coachResults(st, coachOptions);
+      return;
+    }
     if (e.target.dataset.filter !== 'q') return;
     clearTimeout(qTimer);
     qTimer = setTimeout(() => {
