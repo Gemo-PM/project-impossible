@@ -24,11 +24,13 @@ export function costRanking(debts, settings) {
 export function forecast(data, today, options = {}) {
   const start = P.startOf(today), startKey = key(start), s = data.settings || {};
   const debts = (data.debts || []).filter(active).map(d => ({...d, balance: pos(d.balance)}));
-  const bills = (data.bills || []).filter(b => b.active);
+  const debtsOnly=options.debtsOnly===true||options.debtsOnly==='yes';
+  const bills = debtsOnly?[]:(data.bills || []).filter(b => b.active);
   const txs = data.txs || [], payments = data.payments || [], paydays = data.paydays || [];
   const wallets = (data.wallets || []).filter(w => !w.archived);
   const opening = round(sum(wallets, w => w.balance));
   const warnings = [];
+  if(options.debtsOnly===true||options.debtsOnly==='yes')warnings.push('Debts-only forecast excludes bills, living and family spending; it is not a complete budget.');
   if (!wallets.length) warnings.push('No active wallets. Opening cash is assumed to be zero.');
   if (wallets.some(w => n(w.balance) < 0)) warnings.push('A wallet has a negative balance. Reconcile wallet entries before relying on this forecast.');
   if (debts.some(d => !P.isSalary(d) && (!P.hasSchedule(d)&&(!d.due_day||!P.minPayment(d))))) warnings.push('Some debts have no due date or payment. Unscheduled amounts are not automatically repaid; payments without a due day are placed at month-end.');
@@ -36,7 +38,7 @@ export function forecast(data, today, options = {}) {
   if ((data.bills || []).some(b => !b.active)) warnings.push('Paused bills are excluded until activated.');
   if (debts.some(d => d.kind === 'revolving')) warnings.push('Revolving interest is estimated monthly from the stored or assumed rate; actual statement charges can differ.');
   if (!pos(s.gross_pay)) warnings.push('Gross pay is missing. The current net pay plus current payroll deductions is used as an estimated pre-loan salary.');
-  const daily = pos(P.dailyAverage(txs, start, s.daily_budget ?? 0).value);
+  const daily = debtsOnly?0:pos(P.dailyAverage(txs, start, s.daily_budget ?? 0).value);
   const dailyCut = Math.min(daily, pos(options.dailyCut));
   const sideIncome = pos(options.sideIncome);
   const reduction = pos(options.reduction);
@@ -100,7 +102,7 @@ export function forecast(data, today, options = {}) {
       schedule(due,'debts',Math.max(0,revised-paid),d.title,d);
     }
     const familyPaid = i === 0 ? recorded(txs,t=>t.kind==='family_out' && sameMonth(t.occurred_on,m) && t.occurred_on <= startKey) : 0;
-    schedule(end,'family',Math.max(0,pos(s.family_limit)-familyPaid),'Family allowance');
+    schedule(end,'family',debtsOnly?0:Math.max(0,pos(s.family_limit)-familyPaid),'Family allowance');
     schedule(end,'income',sideIncome,'Scenario additional income');
     const bonusDate=P.dateIn(first.getFullYear(),Math.max(1,Math.min(12,Number(income.month)||12))-1,Math.max(1,Math.min(31,Number(income.day)||15)));
     if(annual&&month(bonusDate)===m&&bonusDate>=from&&!annualReceived(first.getFullYear()))schedule(bonusDate,'income',annual,'Estimated 13th-month pay');
@@ -159,4 +161,45 @@ export function forecast(data, today, options = {}) {
   const lowest = rows.reduce((a,b)=>a.low <= b.low ? a : b);
   return { opening, daily, dailyCut, rows, events, firstShort, lowest, warnings, loanValid,
     remainingDebt: round(sum(debts,d=>d.balance)), ranking: costRanking(data.debts || [],s) };
+}
+
+export function applyRecoveryPlan(data,today,enabled=true){
+ const plan=data.settings?.forecast_income?.recovery_plan;
+ if(!enabled||!plan?.enabled)return {data,notes:[],refund:0};
+ const notes=[],debts=(data.debts||[]).map(d=>({...d})),start=P.ymd(P.startOf(today));
+ let refund=0;const extras=[];
+ for(const o of plan.overrides||[]){
+   const d=debts.find(d=>d.id===o.id);
+   if(!d||d.status!==o.expected_status||Math.abs(n(d.balance)-n(o.expected_balance))>.005||Math.abs(n(d.monthly_payment)-n(o.expected_monthly))>.005){
+     notes.push('Skipped changed or missing debt: '+(d?.title||'unknown')+'. Review saved plan.');continue;
+   }
+   if(P.isSalary(d))continue;
+   const amount=pos(o.amount),balance=pos(o.balance);
+   if(!amount||!balance||!o.start)continue;
+   Object.assign(d,{status:'active',balance,monthly_payment:o.frequency==='twice_monthly'?amount*2:amount,kind:d.kind==='revolving'?'installment':d.kind,deferred_until:null,payment_schedule:{frequency:o.frequency||'monthly',start:o.start,amount,days:[15,31]}});
+   notes.push(d.title+': hypothetical '+amount.toLocaleString('en-PH')+' per '+P.scheduleLabel(d)+'.');
+   if(pos(o.refund)){
+     const date=o.refund_date||start;
+     const logged=(data.txs||[]).some(t=>t.kind==='income'&&String(t.note||'').trim().toLowerCase()===('refund: '+d.title).toLowerCase()&&Math.abs(n(t.amount)-pos(o.refund))<.005&&t.occurred_on<=start);
+     if(!logged){extras.push({date:date<start?start:date,amount:pos(o.refund),label:'Expected refund: '+d.title});refund+=pos(o.refund);}
+     else notes.push('Matching refund income already recorded; expected refund excluded.');
+   }
+ }
+ return {data:{...data,debts,settings:{...data.settings,forecast_income:{...data.settings.forecast_income,extra:[...(data.settings.forecast_income?.extra||[]),...extras]}}},notes,refund};
+}
+export function cutoffForecast(result,today){
+ const out=[];let cash=result.opening;
+ for(const row of result.rows){
+   const m=P.ymd(row.month).slice(0,7),last=new Date(row.month.getFullYear(),row.month.getMonth()+1,0).getDate();
+   for(const [first,end] of [[1,15],[16,last]]){
+     const endKey=m+'-'+String(end).padStart(2,'0');
+     if(endKey<P.ymd(today))continue;
+     const ev=result.events.filter(e=>e.date.startsWith(m)&&Number(e.date.slice(-2))>=first&&Number(e.date.slice(-2))<=end);
+     const total=(type)=>round(sum(ev.filter(e=>e.type===type),e=>e.amount));
+     const salary=total('salary'),other=total('income'),debts=total('debts'),bills=total('bills'),living=total('living'),family=total('family'),scenario=total('scenario');
+     const opening=cash,net=round(salary+other-debts-bills-living-family-scenario);cash=round(cash+net);
+     out.push({date:endKey,opening,salary,other,debts,bills,living,family,scenario,net,end:cash,low:Math.min(opening,...ev.map(e=>e.balance)),items:ev.filter(e=>['debts','bills','income','scenario'].includes(e.type))});
+   }
+ }
+ return out;
 }

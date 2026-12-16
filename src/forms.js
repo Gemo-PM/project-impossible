@@ -796,6 +796,33 @@ export function forecastIncomeForm(){
  if(annual<0||!Number.isInteger(month)||month<1||month>12||!Number.isInteger(day)||day<1||day>31)throw Error('Check amount and payout date.');
  const extra=String(fd.get('income')||'').split(/\n/).filter(x=>x.trim()).map(line=>{const [date,a,...rest]=line.split(',').map(x=>x.trim());return {date,amount:Number(a),label:rest.join(', ').trim()};});
  if(extra.some(x=>!validSchedDate(x.date)||!(x.amount>0)||!Number.isFinite(x.amount)||!x.label))throw Error('Each entry needs date, positive amount and description.');
- await upd('settings',ctx.userId,{forecast_income:{annual,month,day,extra}},'user_id');await ctx.reload();toast('Expected income saved');
+ await upd('settings',ctx.userId,{forecast_income:{...q,annual,month,day,extra}},'user_id');await ctx.reload();toast('Expected income saved');
+ });
+}
+
+
+export function recoveryPlanForm(){
+ const q=ctx.st.settings.forecast_income||{},plan=q.recovery_plan||{},loans=ctx.st.data.debts.filter(d=>!P.isSalary(d));
+ const existing=plan.overrides||[];
+ const body='<p class="muted">Saved planning assumptions only. No wallet deposits, payment reversals, or edits to actual debts. Select a debt and enter its hypothetical remaining balance and repayment terms. An override stops if the actual debt changes.</p>'+
+ toggle('enabled','Use saved recovery plan',plan.enabled!==false)+
+ Array.from({length:6},(_,i)=>{
+ const o=existing[i]||{};
+ return '<fieldset class="group"><legend>Scenario debt '+(i+1)+'</legend>'+
+ field('Debt',select('debt'+i,[['','None'],...loans.map(d=>[d.id,d.title+' · '+money(d.balance)+' ('+d.status+')'])],o.id||''))+
+ '<div class="two">'+field('New remaining balance',num('balance'+i,o.balance??''))+field('Amount per payment',num('amount'+i,o.amount??''))+'</div>'+
+ '<div class="two">'+field('Frequency',select('freq'+i,[['monthly','Monthly'],['twice_monthly','15th and month end'],['weekly','Weekly'],['once','One time']],o.frequency||'monthly'))+field('First unpaid date',dateInput('start'+i,o.start||today()))+'</div>'+
+ '<div class="two">'+field('Expected cash refund',num('refund'+i,o.refund??''))+field('Expected refund date',dateInput('refund_date'+i,o.refund_date||today()))+'</div></fieldset>';
+ }).join('');
+ openModal('Saved recovery plan',body,async fd=>{
+ const overrides=[],seen=new Set();
+ for(let i=0;i<6;i++){
+ const id=fd.get('debt'+i);if(!id)continue;
+ const d=loans.find(x=>x.id===id),balance=Number(fd.get('balance'+i)),amount=Number(fd.get('amount'+i)),start=fd.get('start'+i),refund=Number(fd.get('refund'+i))||0,refund_date=fd.get('refund_date'+i),frequency=fd.get('freq'+i);
+ if(!d||seen.has(id)||!(balance>0)||!(amount>0)||!validSchedDate(start)||refund<0||refund>balance||(refund&&!validSchedDate(refund_date)))throw Error('Use each debt once and enter valid balance, payment and dates. Refund cannot exceed planned balance.');
+ seen.add(id);
+ overrides.push({id,expected_status:d.status,expected_balance:Number(d.balance),expected_monthly:Number(d.monthly_payment),balance,amount,start,frequency,refund,refund_date});
+ }
+ await upd('settings',ctx.userId,{forecast_income:{...q,recovery_plan:{enabled:fd.has('enabled'),overrides}}},'user_id');await ctx.reload();toast('Recovery plan saved');
  });
 }

@@ -224,6 +224,7 @@ import { NOTES } from './release-notes.js';
     st.update = updateInfo;
     view.innerHTML = ROUTES[r].view(st);
     view.dataset.route = r;
+    if(r==='debts')filterDebts();
     document.getElementById('top-title').textContent = { dashboard: 'Dashboard', plan: 'Payday plan' }[r] || ROUTES[r].label;
     document.title = `${ROUTES[r].label} · Project Impossible`;
     document.querySelectorAll('[data-route]').forEach((a) => a.classList.toggle('active', a.dataset.route === r));
@@ -279,6 +280,7 @@ import { NOTES } from './release-notes.js';
     'edit-debt': (id) => F.debtForm(id),
     'debt-schedule': (id) => F.debtScheduleForm(id),
     'forecast-income': () => F.forecastIncomeForm(),
+    'recovery-plan': () => F.recoveryPlanForm(),
     'pay-debt': (id, el) => F.payDebtForm(id, Number(el.dataset.amount) || null),
     'debt-history': (id) => F.debtHistory(id),
     'hold-debt': (id) => F.holdForm(id),
@@ -339,7 +341,14 @@ import { NOTES } from './release-notes.js';
     try { await fn(a.dataset.id, a); } catch (err) { toast(err.message || String(err)); }
   });
 
+  function filterDebts(){
+    const q=(document.getElementById('debt-search')?.value||'').trim().toLowerCase(),status=document.getElementById('debt-status')?.value||'all';let count=0,total=0;
+    document.querySelectorAll('[data-debt-search-row]').forEach(el=>{const ok=el.dataset.debtName.toLowerCase().includes(q)&&(status==='all'||el.dataset.debtStatus===status);el.hidden=!ok;el.style.display=ok?'':'none';if(ok){count++;total+=Number(el.dataset.debtBalance)||0;}});
+    document.querySelectorAll('#view section.card').forEach(el=>{const rows=[...el.querySelectorAll('[data-debt-search-row]')];if(rows.length)el.hidden=rows.every(x=>x.hidden);});
+    const out=document.getElementById('debt-search-count');if(out)out.textContent=count+' matching debts · ₱'+total.toLocaleString('en-PH',{minimumFractionDigits:2,maximumFractionDigits:2});
+  }
   document.addEventListener('change', async (e) => {
+    if(e.target.id==='debt-status'){filterDebts();return;}
     const t = e.target;
     if (t.dataset.coach && st && route() === 'coach') {
       coachOptions[t.dataset.coach] = t.value;
@@ -353,6 +362,7 @@ import { NOTES } from './release-notes.js';
   });
   let qTimer;
   document.addEventListener('input', (e) => {
+    if(e.target.id==='debt-search'){filterDebts();return;}
     const t = e.target;
     if (t.dataset.coach && st && route() === 'coach') {
       coachOptions[t.dataset.coach] = t.value;

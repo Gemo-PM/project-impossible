@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { forecast as actualForecast, costRanking } from '../src/coach.js';
+import { forecast as actualForecast, costRanking, applyRecoveryPlan, cutoffForecast } from '../src/coach.js';
 const forecast=(data,today,options={})=>actualForecast(data,today,{horizon:12,...options});
 const today = new Date(2027,0,15);
 const fixture = () => ({
@@ -71,4 +71,21 @@ test('identified 13th month already received is not added again',()=>{
  const d=fixture();d.settings.forecast_income={annual:5000,month:12,day:15};
  d.payslips=[{kind:'bonus',pay_date:'2027-12-15',note:'13th month',net:5000}];
  const r=actualForecast(d,new Date(2027,11,15));assert.equal(r.rows[0].income,18000);assert.equal(r.rows[12].income,23000);
+});
+
+test('debt-only view excludes living and bills but keeps actual wallet and debt',()=>{
+ const d=fixture();d.settings.daily_budget=100;d.settings.family_limit=500;d.bills=[{active:true,amount:500,due_day:20}];d.debts=[{id:'d',status:'active',kind:'personal',balance:3000,monthly_payment:1000,due_day:20}];
+ const r=forecast(d,today,{debtsOnly:true});assert.equal(r.rows[0].end,18000);assert.equal(r.rows[0].living,0);assert.equal(r.rows[0].bills,0);assert.equal(r.rows[0].family,0);
+ const cuts=cutoffForecast(r,today);assert.equal(cuts[1].end,r.rows[0].end);assert.equal(cuts[1].debts,1000);
+});
+test('saved refund plan is read only and stops when actual balance changes',()=>{
+ const d=fixture();d.debts=[{id:'r',title:'Example',status:'paid',balance:0,monthly_payment:100,kind:'personal'}];
+ d.settings.forecast_income={recovery_plan:{enabled:true,overrides:[{id:'r',expected_status:'paid',expected_balance:0,expected_monthly:100,balance:600,amount:100,frequency:'twice_monthly',start:'2027-01-31',refund:600,refund_date:'2027-01-15'}]}};
+ const original=JSON.stringify(d);const plan=applyRecoveryPlan(d,today);assert.equal(plan.refund,600);assert.equal(plan.data.debts[0].balance,600);assert.equal(JSON.stringify(d),original);
+ const r=forecast(plan.data,today,{debtsOnly:true});assert.equal(r.rows[0].end,19500);assert.equal(r.rows[0].debts,100);assert.equal(cutoffForecast(r,today)[1].end,19500);
+ d.debts[0].status='active';d.debts[0].balance=600;assert.equal(applyRecoveryPlan(d,today).refund,0);
+});
+test('cutoff totals reconcile monthly cash for both views',()=>{
+ const d=fixture();d.settings.daily_budget=25;d.settings.forecast_income={annual:500,extra:[{date:'2027-01-16',amount:100,label:'Example'}]};d.debts=[{id:'d',status:'active',kind:'personal',balance:500,monthly_payment:100,due_day:20}];
+ for(const debtsOnly of [true,false]){const r=forecast(d,today,{debtsOnly});const cuts=cutoffForecast(r,today);for(let i=0;i<r.rows.length;i++)assert.equal(cuts[i*2+1].end,r.rows[i].end);}
 });

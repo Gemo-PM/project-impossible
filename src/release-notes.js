@@ -1,5 +1,10 @@
 // What's new in each version. Shown once after an update, and used as the GitHub release text.
 export const NOTES = {
+  '1.2.2': [
+    'Money Coach: debts-only and full-budget views, monthly and per-cutoff running balances, and individual payment breakdowns.',
+    'Save hypothetical debt terms and expected refunds separately from actual wallet and payment records. Changed debts invalidate stale assumptions.',
+    'Search debts by lender or title and filter by active, on hold or paid status.',
+  ],
   '1.2.1': [
     'Flexible debt schedules: daily, weekly, every two weeks, every payday, twice monthly, monthly, every two months, custom intervals and specific dates.',
     'Set a first payment date, change an amount from a future date or move a payment without changing your outstanding balance.',

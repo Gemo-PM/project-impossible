@@ -574,7 +574,7 @@ export function debtsView(st) {
     const ml = P.monthsLeft(x);
     const m = st.plan.chosen.payoff[x.id];
     const salEnd = P.isSalary(x) && x.status === 'active' ? P.salaryLoanEnds([x], st.settings, st.today)[0] : null;
-    return `<li class="debt ${x.pinned ? 'pinned' : ''}">
+    return `<li class="debt ${x.pinned ? 'pinned' : ''}" data-debt-search-row data-debt-name="${esc(x.title+' '+(payeeName(st,x.payee_id)||''))}" data-debt-status="${esc(x.status)}" data-debt-balance="${Number(x.balance)||0}">
       <div class="d-main"><div class="d-title"><b>${esc(x.title)}</b>${x.pinned ? `<span class="tag">${icon('pin', 14)} first</span>` : ''}${priChip(x.priority)}</div>
         <small class="muted">${esc(payeeName(st, x.payee_id) || 'No payee')} · ${P.isSalary(x) ? 'Taken from salary' : { installment: 'Installment', revolving: 'Credit card', personal: 'Personal' }[x.kind]} · ${esc(rateTxt)}${x.due_day && !P.isSalary(x) ? ` · due ${x.due_day}${['st', 'nd', 'rd'][((x.due_day + 90) % 100 - 10) % 10 - 1] || 'th'}` : ''}</small>
         ${P.hasSchedule(x) ? `<small class="muted">${esc(P.scheduleLabel(x))} · ${money(x.payment_schedule.amount||0)} per payment${P.nextDebtPayment(x,st.settings,st.today,st.data.payments)?' · next '+shortDate(P.nextDebtPayment(x,st.settings,st.today,st.data.payments).due):''}</small>` : ''}
@@ -598,6 +598,7 @@ export function debtsView(st) {
   return `
   <header class="page-head"><div><h1>Debts</h1><p class="muted">${peso(st.totalDebt)} active${st.holdDebt ? ` · ${peso(st.holdDebt)} on hold` : ''} · ${esc(freeLine(st))}</p></div>
     <button class="btn primary" data-action="add-debt">${icon('plus', 18)} Add debt</button></header>
+  <section class="card"><div class="two"><label class="field"><span class="lbl">Search debts</span><input type="search" id="debt-search" placeholder="Debt name or lender" autocomplete="off"></label><label class="field"><span class="lbl">Status</span><select id="debt-status"><option value="all">All</option><option value="active">Active</option><option value="on_hold">On hold</option><option value="paid">Paid</option></select></label></div><p class="muted" id="debt-search-count" role="status"></p></section>
   ${!d.debts.length ? emptyState('No debts yet', 'Add each one with who you owe: Atome, SPayLater, a credit card, a person.', '<button class="btn primary" data-action="add-debt">Add your first debt</button>') : ''}
   ${groups.active.length ? `<section class="card"><header class="card-head"><h2>Active</h2><span class="muted">by priority · use the arrows to reorder</span></header>
     <ul class="debts">${[...groups.active].sort(P.byPriority).map(row).join('')}</ul></section>` : ''}
